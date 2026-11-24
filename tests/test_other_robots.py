@@ -252,6 +252,19 @@ def test_al5d_lifts_waves_and_goes_home_at_most_25_degrees_a_second(main, caplog
     assert lines(caplog) == ["Rising to say hello.", "Waving.", "Done, going back."]
 
 
+def test_al5d_gripper_only_rises_above_home(main):
+    """Forward kinematics of the AL5D's own description: every target holds the gripper higher than at home."""
+    from monorobot.hal.adapters.lynxmotion_al5d.kinematics import fk_rad
+
+    arm = FakeAL5D()
+    app = make_app(main, arm, "lynxmotion_al5d")
+    arm.app = app
+    run_ticks(app, 5000)
+    home_z = fk_rad([math.radians(v) for v in main.AL5D_HOME_DEG])[2]
+    for joints, _, _ in arm.moves[:-1]:
+        assert fk_rad([math.radians(v) for v in joints])[2] >= home_z + 0.05
+
+
 def test_al5d_stopped_part_way_goes_home(main):
     arm = FakeAL5D()
     app = make_app(main, arm, "lynxmotion_al5d")
