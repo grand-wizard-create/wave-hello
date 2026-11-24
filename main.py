@@ -1,12 +1,28 @@
-"""Wave hello: your arm rises, waves hello, then folds back to rest. A gentle first app.
+"""Wave hello: your robot says hello in its own way, then goes back to rest. A gentle first app.
 
-Runs on the SO-101 follower arm. Every move is streamed, one small step per tick, so no joint ever
-jumps: glides go at most 45 degrees a second and the wave peaks just under that. The app never aims
-at the folded rest pose itself. It glides back to where it started, held 10 degrees inside the
-arm's limits, then ends, and the arm's own slow fold to rest does the last part.
+Each kind of robot waves the way its driver allows, small and slow:
 
-The work runs as phases in ``loop()`` (``rise``, ``wave``, ``back``), so a Stop lands on any tick.
-A camera is optional: when there is one, the app counts the frames it sees while it waves.
+- SO-101 and SO-100 arms: the arm rises, waves its wrist three times, then folds back to rest. Every
+  move is streamed, one small step per tick, so no joint ever jumps: glides go at most 45 degrees a
+  second and the wave peaks just under that. The app never aims at the folded rest pose itself. It
+  glides back to where it started, held 10 degrees inside the arm's limits, then ends, and the
+  arm's own slow fold to rest does the last part.
+- Lynxmotion AL5D: from its home pose the forearm lifts 30 degrees, the wrist waves 20 degrees each
+  way three times, then the arm goes back home. One timed move at a time, at most 25 degrees a second.
+- Universal Robots arms, Franka Panda and FR3: the arm waves from where it stands. Only the last
+  joint turns, the tool flange twisting 20 degrees each way twice, so the flange stays where it is.
+  Then the arm goes back to the exact pose it started in.
+- Kinova Gen3 (7 or 6 joints): the same, with the wrist bending 10 degrees each way (its last joint
+  turns without end, so it is left alone).
+- Pepper: says hello with its own hello gesture, through NAOqi's animated speech.
+- Unitree Go2: stands up, waves a front paw (the maker's own Hello trick), then lies down.
+- Unitree G1 and R1: the maker's own wave gesture, standing in place.
+- iRobot Create 2: shows HI, plays a short tune and wiggles about 15 degrees left and right on the spot.
+
+The arms that take one blocking move at a time (UR, Franka, Kinova) and the robots whose calls
+block (Pepper, Go2, G1, R1) get each call on a thread of its own, so ``loop()`` never blocks and a
+Stop lands on any tick. A camera is optional: when there is one, the app counts the frames it sees
+while it waves.
 """
 
 from __future__ import annotations
@@ -14,14 +30,54 @@ from __future__ import annotations
 import logging
 import math
 import sys
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
+from monorobot.hal.rpc_protocol import StoppedByUser
 from monorobot.sdk.app import App
 
 log = logging.getLogger("wave-hello")
 
+# --------------------------------------------------------------------------- the robots
+
+UR_TYPES = frozenset(f"universal_robots_{m}" for m in ("ur3e", "ur5e", "ur10e", "ur16e", "ur20", "ur30",
+                                                        "ur3", "ur5", "ur10"))
+KINDS: dict[str, str] = {
+    "hf_so101_follower": "so101",
+    "hf_so100_follower": "so100",
+    "lynxmotion_al5d": "al5d",
+    **dict.fromkeys(sorted(UR_TYPES), "ur"),
+    "kinova_gen3_7dof": "kinova7",
+    "kinova_gen3_6dof": "kinova6",
+    "franka_panda": "franka",
+    "franka_fr3": "franka",
+    "softbank_pepper": "pepper",
+    "unitree_go2": "go2",
+    "unitree_g1_29dof": "humanoid",
+    "unitree_g1_23dof": "humanoid",
+    "unitree_r1": "humanoid",
+    "irobot_create2": "create2",
+}
 SO101 = frozenset({"hf_so101_follower", "sim_so101_follower"})
+
+
+def kind_of(robot_type: str) -> str | None:
+    """The kind of robot ``robot_type`` is, or None. A simulated type counts as the robot it stands in for."""
+    if robot_type in KINDS:
+        return KINDS[robot_type]
+    try:
+        from monorobot.detect.types import stands_in_for
+
+        real = stands_in_for(robot_type)
+    except Exception:  # noqa: BLE001 - an engine without simulated types
+        real = None
+    return KINDS.get(real) if real else None
+
+
+# --------------------------------------------------------------------------- SO-101 and SO-100: streamed
+
 JOINTS: tuple[str, ...] = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll")
 
 # Where the arm says hello, in degrees.
@@ -37,8 +93,8 @@ GRIPPER_OPEN = 0.6           # 0 closed, 1 open
 GLIDE_DEG_PER_S = 45.0
 CAMERA_EVERY_TICKS = 10
 
-# Every target stays 10 degrees inside the follower's URDF limits, and the base turns at most 60
-# degrees either way.
+# Every SO-101 target stays 10 degrees inside the follower's URDF limits, and the base turns at most
+# 60 degrees either way. The SO-100's envelope is made the same way from the limits its driver reports.
 ENVELOPE_DEG: dict[str, tuple[float, float]] = {
     "shoulder_pan": (-60.0, 60.0),
     "shoulder_lift": (-90.0, 90.0),
@@ -46,11 +102,16 @@ ENVELOPE_DEG: dict[str, tuple[float, float]] = {
     "wrist_flex": (-85.0, 85.0),
     "wrist_roll": (-147.0, 152.0),
 }
+SO_MARGIN_DEG = 10.0
+SO_PAN_DEG = 60.0
+
+Envelope = list[tuple[float, float]]
 
 
-def clip_to_envelope(joints_deg: Sequence[float]) -> list[float]:
-    """The pose held inside ``ENVELOPE_DEG``, joint by joint."""
-    return [min(max(float(v), ENVELOPE_DEG[name][0]), ENVELOPE_DEG[name][1]) for name, v in zip(JOINTS, joints_deg)]
+def clip_to_envelope(joints_deg: Sequence[float], envelope: Envelope | None = None) -> list[float]:
+    """The pose held inside ``envelope`` (the SO-101's ``ENVELOPE_DEG`` by default), joint by joint."""
+    bounds = envelope if envelope is not None else [ENVELOPE_DEG[name] for name in JOINTS]
+    return [min(max(float(v), lo), hi) for v, (lo, hi) in zip(joints_deg, bounds)]
 
 
 def wave_pose(t: float) -> list[float]:
@@ -59,6 +120,29 @@ def wave_pose(t: float) -> list[float]:
     for name, (amplitude, phase) in WAVE_DEG.items():
         pose[JOINTS.index(name)] += amplitude * math.sin(2.0 * math.pi * (t / PERIOD_S + phase))
     return pose
+
+
+def limits_deg(robot: Any, robot_type: str) -> Envelope:
+    """The joint limits the robot reports (its ``CAPABILITIES``), in degrees.
+
+    A robot in its own process is a proxy, which carries no ``CAPABILITIES``: its adapter class does.
+    """
+    caps = getattr(robot, "CAPABILITIES", None)
+    if not isinstance(caps, Mapping) or not caps.get("joint_limits_lo"):
+        from monorobot.hal.registry import get_adapter_class
+
+        caps = get_adapter_class(robot_type).CAPABILITIES
+    lo, hi = caps.get("joint_limits_lo") or [], caps.get("joint_limits_hi") or []
+    return [(math.degrees(float(a)), math.degrees(float(b))) for a, b in zip(lo, hi)]
+
+
+def so100_envelope(limits: Envelope) -> Envelope:
+    """10 degrees inside the SO-100's limits, and the base within 60 degrees either way."""
+    if len(limits) < len(JOINTS):
+        raise RuntimeError("Wave hello can't read this arm's joint limits.")
+    out = [(lo + SO_MARGIN_DEG, hi - SO_MARGIN_DEG) for lo, hi in limits[: len(JOINTS)]]
+    out[0] = (max(out[0][0], -SO_PAN_DEG), min(out[0][1], SO_PAN_DEG))
+    return out
 
 
 class Glide:
@@ -151,6 +235,196 @@ class Wave:
         return joints, float(gripper if gripper is not None else GRIPPER_OPEN)
 
 
+# --------------------------------------------------------------------------- steps: every other robot
+
+
+class Mover:
+    """Runs one blocking robot call at a time on a thread of its own, so ``loop()`` never waits for it."""
+
+    def __init__(self) -> None:
+        self._thread: threading.Thread | None = None
+        self.result: Any = None
+        self.error: BaseException | None = None
+
+    @property
+    def busy(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, call: Callable[[], Any]) -> None:
+        if self.busy:
+            raise RuntimeError("one robot call at a time")
+        self.result, self.error = None, None
+
+        def run() -> None:
+            try:
+                self.result = call()
+            except BaseException as exc:  # noqa: BLE001 - handed back to loop(), which raises it
+                self.error = exc
+
+        self._thread = threading.Thread(target=run, daemon=True, name="wave-hello-call")
+        self._thread.start()
+
+    def join(self, timeout_s: float) -> bool:
+        """Wait for the call in flight; True when none is left running."""
+        if self._thread is not None:
+            self._thread.join(timeout_s)
+        return not self.busy
+
+
+@dataclass
+class Step:
+    """One step of a robot's hello.
+
+    ``call`` runs on the ``Mover`` thread (a blocking call); ``now`` runs in ``loop()`` (a short one).
+    Then the step holds for ``wait_s`` seconds. A step with ``needed`` whose call answers False ends
+    the hello there. ``say`` is logged when the step starts.
+    """
+
+    phase: str
+    call: Callable[[], Any] | None = None
+    now: Callable[[], Any] | None = None
+    wait_s: float = 0.0
+    needed: bool = False
+    say: str | None = None
+
+
+class Steps:
+    """The steps in order, one tick at a time. ``phase`` is the running step's, then ``done``.
+
+    ``refused`` holds the phase of a needed call that answered False. A call that raised raises
+    again in ``tick()``, so it ends the app as an exception in ``loop()`` does.
+    """
+
+    def __init__(self, steps: Sequence[Step], rate_hz: float, mover: Mover) -> None:
+        self.steps = list(steps)
+        self.rate_hz = float(rate_hz)
+        self.mover = mover
+        self.i = -1
+        self.phase = "start"
+        self.refused: str | None = None
+        self._wait = 0
+        self._calling = False
+
+    @property
+    def done(self) -> bool:
+        return self.phase == "done"
+
+    def tick(self) -> bool:
+        """Run this tick; False once every step is done, or a needed call was refused."""
+        if self.done:
+            return False
+        if self._calling:
+            if self.mover.busy:
+                return True
+            self._calling = False
+            if self.mover.error is not None:
+                raise self.mover.error
+            if self.steps[self.i].needed and self.mover.result is False:
+                return self._refuse()
+        if self._wait > 0:
+            self._wait -= 1
+            return True
+        self.i += 1
+        if self.i >= len(self.steps):
+            self.phase = "done"
+            return False
+        step = self.steps[self.i]
+        self.phase = step.phase
+        if step.say:
+            log.info(step.say)
+        self._wait = max(0, round(step.wait_s * self.rate_hz) - 1) if step.wait_s > 0 else 0
+        if step.call is not None:
+            self.mover.start(step.call)
+            self._calling = True
+        elif step.now is not None and step.now() is False and step.needed:
+            return self._refuse()
+        return True
+
+    def _refuse(self) -> bool:
+        self.refused = self.steps[self.i].phase
+        self.phase = "done"
+        return False
+
+
+@dataclass(frozen=True)
+class ArmWave:
+    """How an arm that takes one blocking move at a time waves: which joint (0-based), how far each
+    way in degrees, and the ``speed`` its driver's ``move_joints`` gets."""
+
+    joint: int
+    amplitude_deg: float
+    speed: float
+
+
+# UR: the last joint (wrist 3, a twist of the flange) at 0.1 of the slowest joint's top speed: at
+# most 18 degrees a second (UR3e, UR5e and the CB3 arms), 12 on the UR10e, less on the larger ones.
+# Franka Panda and FR3: the last joint (joint 7, a twist) at 0.6 of the driver's speed, which it
+# multiplies by its ``dynamics`` setting of 0.1: about 9 degrees a second on the Panda.
+# Kinova Gen3: the wrist bend (joint 6 of 7, joint 5 of 6) at 0.6 of the driver's cap, itself half
+# the maker's top joint speed: about 15 degrees a second at the peak.
+ARM_WAVES: dict[str, ArmWave] = {
+    "ur": ArmWave(joint=5, amplitude_deg=20.0, speed=0.1),
+    "franka": ArmWave(joint=6, amplitude_deg=20.0, speed=0.6),
+    "kinova7": ArmWave(joint=5, amplitude_deg=10.0, speed=0.6),
+    "kinova6": ArmWave(joint=4, amplitude_deg=10.0, speed=0.6),
+}
+ARM_SWINGS = 2               # out and back twice: +A, -A, +A, -A, then the start pose
+LIMIT_MARGIN_DEG = 5.0       # the wave stays this far inside the joint's limits
+
+
+def arm_wave_targets(start_deg: Sequence[float], wave: ArmWave, limits: Envelope) -> list[list[float]]:
+    """The joint targets of the wave, in degrees, ending on ``start_deg`` itself.
+
+    Only ``wave.joint`` moves. Its centre is where it starts, moved inward just enough that both
+    swings stay ``LIMIT_MARGIN_DEG`` inside its limits.
+    """
+    start = [float(v) for v in start_deg]
+    if len(limits) < len(start) or len(limits) <= wave.joint:
+        raise RuntimeError("Wave hello can't read this arm's joint limits.")
+    for i, (v, (lo, hi)) in enumerate(zip(start, limits)):
+        # Every move sends every joint, so one outside the driver's range would be refused.
+        if not lo - 1e-6 <= v <= hi + 1e-6:
+            raise RuntimeError(f"Wave hello can't start: joint {i + 1} is at {v:.1f} degrees, outside the "
+                               f"{lo:.1f} to {hi:.1f} its driver allows. Move it inside with the arm's own "
+                               "tools first.")
+    lo, hi = limits[wave.joint]
+    a = wave.amplitude_deg
+    if hi - lo < 2 * (a + LIMIT_MARGIN_DEG):
+        raise RuntimeError("Wave hello: this joint's range is too small to wave in.")
+    centre = min(max(start[wave.joint], lo + LIMIT_MARGIN_DEG + a), hi - LIMIT_MARGIN_DEG - a)
+    targets = []
+    for side in [1.0, -1.0] * ARM_SWINGS:
+        pose = list(start)
+        pose[wave.joint] = centre + side * a
+        targets.append(pose)
+    targets.append(list(start))
+    return targets
+
+
+# The AL5D: one timed move at a time (the arm has no position feedback). Degrees: base, shoulder,
+# elbow, wrist. Its connect has just moved it home over 2 s, so the first move waits for that.
+AL5D_HOME_DEG = (0.0, 90.0, -90.0, 0.0)
+AL5D_SETTLE_S = 2.5
+AL5D_LIFT_DEG = 30.0         # the forearm lifts this much (elbow from -90 to -60)
+AL5D_WAVE_DEG = 20.0         # the wrist waves this far each way
+AL5D_LIFT_MS = 1500          # 30 degrees in 1.5 s: 20 degrees a second
+AL5D_SWING_MS = 1600         # 40 degrees in 1.6 s: 25 degrees a second
+AL5D_HALF_MS = 800           # 20 degrees in 0.8 s
+AL5D_WAVES = 3
+
+# The Create 2 wiggles on the spot: 0.5 rad/s for 0.5 s is about 14 degrees.
+CREATE_TURN_RAD_S = 0.5
+CREATE_TURN_S = 0.5
+CREATE_TUNE = [(72, 12), (76, 12), (79, 12), (84, 24)]     # C E G C, about one second
+
+GO2_STAND_S = 3.0
+GO2_TRICK_WAIT_S = 20.0      # under the 30 s an isolated call may take
+GO2_LIE_S = 3.0
+
+PEPPER_WORDS = "Hello! Nice to meet you."
+SHUTDOWN_JOIN_S = 30.0
+
+
 def newest_frame(camera: Any, last_seq: int | None) -> tuple[Any, int | None]:
     """``(frame, seq)`` for the camera's newest frame not seen yet, else ``(None, last_seq)``.
 
@@ -173,24 +447,133 @@ def first_line(exc: BaseException) -> str:
 
 class WaveHello(App):
     def setup(self) -> None:
-        if self.config.robot.type not in SO101:
-            raise RuntimeError("Wave hello runs on the SO-101 arm.")
-        start = [math.degrees(v) for v in self.robot.get_joint_positions()]
-        gripper = min(1.0, max(0.0, float(self.robot.gripper_get_width())))
+        robot_type = self.config.robot.type
+        self.kind = kind_of(robot_type)
+        if self.kind is None:
+            raise RuntimeError(f"Wave hello doesn't know this robot ({robot_type}).")
         self.camera = (getattr(self.robot, "devices", None) or {}).get("camera")
         self.frames_seen = 0
         self._seq: int | None = None
         self._done = False
-        self.wave = Wave(start, gripper, self.rate_hz, back_deg=clip_to_envelope(start), back_gripper=gripper)
+        self.wave: Wave | None = None
+        self.steps: Steps | None = None
+        self.mover = Mover()
+        self.start_deg: list[float] | None = None
+        if self.kind in ("so101", "so100"):
+            self._setup_stream(robot_type)
+        else:
+            self.steps = Steps(self._steps(robot_type), self.rate_hz, self.mover)
+
+    def _setup_stream(self, robot_type: str) -> None:
+        envelope = None if self.kind == "so101" else so100_envelope(limits_deg(self.robot, robot_type))
+        start = [math.degrees(v) for v in self.robot.get_joint_positions()][: len(JOINTS)]
+        gripper = min(1.0, max(0.0, float(self.robot.gripper_get_width())))
+        self.wave = Wave(start, gripper, self.rate_hz, back_deg=clip_to_envelope(start, envelope),
+                         back_gripper=gripper)
         log.info("Rising to say hello.")
+
+    def _steps(self, robot_type: str) -> list[Step]:
+        robot = self.robot
+        if self.kind in ARM_WAVES:
+            wave = ARM_WAVES[self.kind]
+            self.start_deg = [math.degrees(v) for v in robot.get_joint_positions()]
+            targets = arm_wave_targets(self.start_deg, wave, limits_deg(robot, robot_type))
+            steps = []
+            for i, pose in enumerate(targets):
+                last = i == len(targets) - 1
+                steps.append(Step("back" if last else "wave", call=self._move(pose, wave.speed), needed=True,
+                                  say="Done, going back." if last else ("Waving." if i == 0 else None)))
+            return steps
+        if self.kind == "al5d":
+            return self._al5d_steps()
+        if self.kind == "pepper":
+            return [Step("wave", call=self._pepper_hello, say="Saying hello.")]
+        if self.kind == "go2":
+            return [
+                Step("stand", call=robot.stand, needed=True, wait_s=GO2_STAND_S, say="Standing up."),
+                Step("wave", call=lambda: robot.trick("hello"), needed=True, say="Waving hello."),
+                Step("wave", call=lambda: robot.wait_for_action(timeout=GO2_TRICK_WAIT_S)),
+                Step("back", call=robot.sit, wait_s=GO2_LIE_S, say="Lying down."),
+            ]
+        if self.kind == "humanoid":
+            return [Step("wave", call=lambda: robot.gesture("wave"), say="Waving hello.")]
+        if self.kind == "create2":
+            turn = CREATE_TURN_RAD_S
+            return [
+                Step("hello", now=lambda: robot.display("HI"), say="Saying hello."),
+                Step("hello", now=lambda: robot.play_notes(CREATE_TUNE), wait_s=1.0),
+                Step("wave", now=lambda: robot.move_base(0.0, 0.0, turn), wait_s=CREATE_TURN_S),
+                Step("wave", now=lambda: robot.move_base(0.0, 0.0, -turn), wait_s=2 * CREATE_TURN_S),
+                Step("wave", now=lambda: robot.move_base(0.0, 0.0, turn), wait_s=CREATE_TURN_S),
+                Step("back", now=robot.stop_base, wait_s=0.5),
+            ]
+        raise RuntimeError(f"Wave hello doesn't know this robot ({robot_type}).")
+
+    def _al5d_steps(self) -> list[Step]:
+        home = list(AL5D_HOME_DEG)
+        hello = [home[0], home[1], home[2] + AL5D_LIFT_DEG, home[3]]
+
+        def wrist(offset: float) -> list[float]:
+            return [hello[0], hello[1], hello[2], hello[3] + offset]
+
+        steps = [Step("settle", wait_s=AL5D_SETTLE_S),
+                 Step("rise", now=self._timed(hello, AL5D_LIFT_MS), wait_s=AL5D_LIFT_MS / 1000,
+                      say="Rising to say hello.")]
+        offsets = [AL5D_WAVE_DEG] + [-AL5D_WAVE_DEG, AL5D_WAVE_DEG] * AL5D_WAVES
+        for i, offset in enumerate(offsets[:-1]):
+            ms = AL5D_HALF_MS if i == 0 else AL5D_SWING_MS
+            steps.append(Step("wave", now=self._timed(wrist(offset), ms), wait_s=ms / 1000,
+                              say="Waving." if i == 0 else None))
+        steps.append(Step("wave", now=self._timed(hello, AL5D_HALF_MS), wait_s=AL5D_HALF_MS / 1000))
+        steps.append(Step("back", now=self._timed(home, AL5D_LIFT_MS), wait_s=AL5D_LIFT_MS / 1000,
+                          say="Done, going back."))
+        return steps
+
+    def _move(self, pose_deg: list[float], speed: float) -> Callable[[], Any]:
+        target = [math.radians(v) for v in pose_deg]
+        return lambda: self.robot.move_joints(target, speed=speed)
+
+    def _timed(self, pose_deg: list[float], duration_ms: int) -> Callable[[], Any]:
+        target = [math.radians(v) for v in pose_deg]
+        return lambda: self.robot.move_joints(target, duration_ms=duration_ms)
+
+    def _pepper_hello(self) -> Any:
+        """Pepper's hello gesture with the words; plain speech when its animated speech isn't there."""
+        try:
+            if self.robot.say(PEPPER_WORDS, gesture="hello"):
+                return True
+        except StoppedByUser:
+            raise
+        except Exception as exc:  # noqa: BLE001 - a Pepper without animated speech still says hello
+            log.warning("Pepper's hello gesture didn't play (%s), so it just says hello.", first_line(exc))
+        return self.robot.say(PEPPER_WORDS)
 
     @property
     def phase(self) -> str:
-        return self.wave.phase
+        if getattr(self, "wave", None) is not None:
+            return self.wave.phase
+        if getattr(self, "steps", None) is not None:
+            return self.steps.phase
+        return "setup"
 
     def loop(self) -> None:
         if self._done:
             return
+        if self.wave is not None:
+            self._stream()
+        else:
+            assert self.steps is not None
+            if not self.steps.tick():
+                if self.steps.refused is not None:
+                    log.warning("The robot didn't take the %s step, so Wave hello ends here.", self.steps.refused)
+                self._done = True
+                self.finish()
+                return
+        if self.phase == "wave" and self.camera is not None and self.tick % CAMERA_EVERY_TICKS == 0:
+            self._look()
+
+    def _stream(self) -> None:
+        assert self.wave is not None
         before = self.wave.phase
         target = self.wave.step()
         if self.wave.phase != before:
@@ -204,10 +587,24 @@ class WaveHello(App):
             return
         joints, gripper = target
         self.robot.send_teleop_action([math.radians(v) for v in joints], gripper)
-        if self.wave.phase == "wave" and self.camera is not None and self.tick % CAMERA_EVERY_TICKS == 0:
-            self._look()
 
     def on_shutdown(self) -> None:
+        mover = getattr(self, "mover", None)
+        if mover is not None and not mover.join(SHUTDOWN_JOIN_S):
+            log.warning("The robot's last call is still running.")
+        steps = getattr(self, "steps", None)
+        kind = getattr(self, "kind", None)
+        # Stopped part way (Ctrl+C), with no call that failed: put the robot back. After a Stop from the
+        # window the driver refuses this, and the robot holds where it stopped.
+        early = steps is not None and not steps.done and steps.i >= 0 and mover is not None and mover.error is None
+        if early and kind in ARM_WAVES and self.start_deg is not None:
+            log.info("Stopped, going back.")
+            self.robot.move_joints([math.radians(v) for v in self.start_deg], speed=ARM_WAVES[kind].speed)
+        elif early and kind == "al5d":
+            log.info("Stopped, going home.")
+            self.robot.move_to_home()
+        elif early and kind == "create2":
+            self.robot.stop_base()
         if getattr(self, "frames_seen", 0):
             log.info("Saw you in %d camera frames.", self.frames_seen)
 

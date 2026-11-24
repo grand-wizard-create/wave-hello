@@ -1,16 +1,29 @@
 [project]
 name = "wave-hello"
-version = "0.1.0"
-description = "Your arm waves hello, then folds back to rest. A gentle first app."
+version = "0.2.0"
+description = "Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app for arms, Pepper, Go2, G1 and Create 2."
 requires-python = ">=3.12"
 dependencies = ["monorobot"]
 
 [tool.monorobot]
 author = "grand-wizard-create"
-description = "Your arm waves hello, then folds back to rest. A gentle first app."
+description = "Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app for arms, Pepper, Go2, G1 and Create 2."
 license = "Apache-2.0"
 network = false
-whats_new = "First version."
+whats_new = "Runs on many more robots: SO-100, AL5D, Universal Robots arms, Kinova Gen3, Franka Panda and FR3, Pepper, Unitree Go2, G1 and R1, and iRobot Create 2."
+robots = [
+    "hf_so100_follower",
+    "lynxmotion_al5d",
+    "universal_robots_ur3e", "universal_robots_ur5e", "universal_robots_ur10e", "universal_robots_ur16e",
+    "universal_robots_ur20", "universal_robots_ur30", "universal_robots_ur3", "universal_robots_ur5",
+    "universal_robots_ur10",
+    "kinova_gen3_7dof", "kinova_gen3_6dof",
+    "franka_panda", "franka_fr3",
+    "softbank_pepper",
+    "unitree_go2",
+    "unitree_g1_29dof", "unitree_g1_23dof", "unitree_r1",
+    "irobot_create2",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -30,8 +30,18 @@ from conftest import (
     wait_until_still,
 )
 
-VERSION = "0.1.0"
-WHATS_NEW = "First version."
+VERSION = "0.2.0"
+WHATS_NEW = ("Runs on many more robots: SO-100, AL5D, Universal Robots arms, Kinova Gen3, Franka Panda and FR3, "
+             "Pepper, Unitree Go2, G1 and R1, and iRobot Create 2.")
+DESCRIPTION = ("Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app "
+               "for arms, Pepper, Go2, G1 and Create 2.")
+ROBOTS = [
+    "hf_so101_follower", "hf_so100_follower", "lynxmotion_al5d",
+    "universal_robots_ur3e", "universal_robots_ur5e", "universal_robots_ur10e", "universal_robots_ur16e",
+    "universal_robots_ur20", "universal_robots_ur30", "universal_robots_ur3", "universal_robots_ur5",
+    "universal_robots_ur10", "kinova_gen3_7dof", "kinova_gen3_6dof", "franka_panda", "franka_fr3",
+    "softbank_pepper", "unitree_go2", "unitree_g1_29dof", "unitree_g1_23dof", "unitree_r1", "irobot_create2",
+]
 RATE_HZ = 50
 MAX_TICKS = 5000
 STARTS = {"rest": REST_DEG, "mid": MID_DEG}
@@ -159,11 +169,11 @@ def test_every_tick_sends_one_target(main):
     assert app.finish_calls == []
 
 
-def test_needs_an_so101(main):
-    app = make_app(main, FakeArm(), robot_type="lynxmotion_al5d")
+def test_refuses_a_robot_it_does_not_know(main):
+    app = make_app(main, FakeArm(), robot_type="agilex_piper")
     with pytest.raises(RuntimeError) as exc:
         app.setup()
-    assert str(exc.value) == "Wave hello runs on the SO-101 arm."
+    assert str(exc.value) == "Wave hello doesn't know this robot (agilex_piper)."
 
 
 def test_logs_are_short_and_plain(main, caplog):
@@ -321,12 +331,13 @@ def test_built_manifest(tmp_path):
     assert manifest["name"] == "wave-hello"
     assert manifest["version"] == VERSION
     assert manifest["author"] == {"handle": "grand-wizard-create"}
-    assert manifest["compat"]["robots"] == ["hf_so101_follower"]
+    assert manifest["compat"]["robots"] == ROBOTS
     assert manifest["devices"] == {"required": [], "optional": ["camera"]}
     assert manifest["permissions"]["network"] is False
     assert manifest["permissions"]["filesystem_write"] == []
     assert manifest["license"] == "Apache-2.0"
     assert manifest["whats_new"] == WHATS_NEW
-    assert manifest["description"] == "Your arm waves hello, then folds back to rest. A gentle first app."
+    assert manifest["description"] == DESCRIPTION
     assert "also_uses" not in manifest
-    assert sorted(names) == [".gitignore", "README.md", "main.py", "manifest.json", "pyproject.toml", "robot.yaml"]
+    assert sorted(names) == [".gitignore", "LICENSE", "NOTICE", "README.md", "main.py", "manifest.json",
+                             "pyproject.toml", "robot.yaml"]

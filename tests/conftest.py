@@ -57,6 +57,7 @@ def load_main() -> ModuleType:
     spec = importlib.util.spec_from_file_location(f"{APP_DIR.name.replace('-', '_')}_main", APP_DIR / "main.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module          # dataclasses look their module up by name
     spec.loader.exec_module(module)
     return module
 
@@ -504,3 +505,101 @@ def built_manifest(tmp_path: Path) -> tuple[dict[str, Any], list[str]]:
         assert member is not None
         manifest = json.loads(member.read())
     return manifest, names
+
+
+# --------------------------------------------------------------------------- the other robots
+
+
+class FakeJointArm:
+    """An arm that takes one blocking ``move_joints`` at a time (UR, Franka, Kinova): records each target.
+
+    ``CAPABILITIES`` carries the real adapter's joint limits, as an in-process adapter does. ``answer``
+    is what each move returns; ``fail_at`` raises on that move (0-based).
+    """
+
+    def __init__(self, robot_type: str, start_deg: list[float], *, answer: bool = True,
+                 fail_at: int | None = None, error: BaseException | None = None) -> None:
+        from monorobot.hal.registry import get_adapter_class
+
+        self.CAPABILITIES = get_adapter_class(robot_type).CAPABILITIES
+        self.joints_deg = [float(v) for v in start_deg]
+        self.start_deg = list(self.joints_deg)
+        self.moves: list[tuple[list[float], float]] = []
+        self.answer = answer
+        self.fail_at = fail_at
+        self.error = error or RuntimeError("the arm is not running: release its brakes first")
+        self.devices: dict[str, Any] = {}
+        self.threads: set[str] = set()
+
+    def get_joint_positions(self) -> list[float]:
+        return [math.radians(v) for v in self.joints_deg]
+
+    def move_joints(self, joints: list[float], speed: float = 0.5) -> bool:
+        import threading
+
+        self.threads.add(threading.current_thread().name)
+        if self.fail_at is not None and len(self.moves) == self.fail_at:
+            raise self.error
+        target = [math.degrees(v) for v in joints]
+        self.moves.append((target, speed))
+        if self.answer:
+            self.joints_deg = target
+        return self.answer
+
+
+class FakeAL5D:
+    """The AL5D's ``move_joints(joints, duration_ms=...)``: records ``(joints_deg, duration_ms, tick)``."""
+
+    def __init__(self) -> None:
+        from monorobot.hal.registry import get_adapter_class
+
+        self.CAPABILITIES = get_adapter_class("lynxmotion_al5d").CAPABILITIES
+        self.joints_deg = [0.0, 90.0, -90.0, 0.0]
+        self.moves: list[tuple[list[float], int, int]] = []
+        self.homes = 0
+        self.devices: dict[str, Any] = {}
+        self.app: Any = None
+
+    def get_joint_positions(self) -> list[float]:
+        return [math.radians(v) for v in self.joints_deg]
+
+    def move_joints(self, joints: list[float], speed: float = 0.5, duration_ms: int | None = None) -> bool:
+        assert duration_ms is not None, "the app always times its AL5D moves"
+        self.joints_deg = [math.degrees(v) for v in joints]
+        self.moves.append((list(self.joints_deg), duration_ms, self.app.tick if self.app else -1))
+        return True
+
+    def move_to_home(self) -> bool:
+        self.homes += 1
+        self.joints_deg = [0.0, 90.0, -90.0, 0.0]
+        return True
+
+
+class Recorder:
+    """A robot that records every call by name, answering from ``answers`` (default True)."""
+
+    def __init__(self, answers: dict[str, Any] | None = None, raises: dict[str, BaseException] | None = None) -> None:
+        self.calls: list[tuple[str, tuple, dict]] = []
+        self.answers = dict(answers or {})
+        self.raises = dict(raises or {})
+        self.devices: dict[str, Any] = {}
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            self.calls.append((name, args, kwargs))
+            if name in self.raises:
+                raise self.raises[name]
+            return self.answers.get(name, True)
+
+        return call
+
+    def names(self) -> list[str]:
+        return [name for name, *_ in self.calls]
+
+
+def run_steps(app: Any, n: int = 20000) -> Any:
+    """``run_ticks`` for an app whose calls run on its ``Mover`` thread: each tick waits for the call in flight."""
+    return run_ticks(app, n, before_tick=lambda a: a.mover.join(5.0) if getattr(a, "mover", None) else None)

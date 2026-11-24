@@ -1,21 +1,42 @@
 # Wave hello
 
-Your arm rises, waves hello three times, then folds back to rest. It takes about 10 seconds and
-makes a gentle first app for a new arm.
+Your robot says hello in its own way, small and slow, then goes back to rest. It takes about 10 to
+20 seconds and makes a gentle first app for a new robot.
 
-## What it runs on
+## What it does on each robot
 
-- The SO-101 follower arm, or the simulated SO-101 follower.
-- A camera is optional. With one, the app counts the camera frames it sees while it waves.
+| Robot | What it does |
+| --- | --- |
+| SO-101, SO-100 | The arm rises, waves its wrist three times, then folds back to rest. |
+| Lynxmotion AL5D | From its home pose the forearm lifts a little, the wrist waves three times, then the arm goes home. |
+| Universal Robots (UR3e, UR5e, UR10e, UR16e, UR20, UR30, UR3, UR5, UR10) | The arm waves from where it stands: only the last joint turns, twisting the tool flange 20 degrees each way twice. Then it goes back to the exact pose it started in. |
+| Franka Panda, Franka FR3 | The same as the UR arms: joint 7 twists 20 degrees each way twice, then back. |
+| Kinova Gen3 (7 or 6 joints) | The wrist bends 10 degrees each way twice, then the arm goes back to the pose it started in. |
+| SoftBank Pepper | Says "Hello! Nice to meet you." with its own hello gesture. |
+| Unitree Go2 | Stands up, waves a front paw (the maker's own Hello trick), then lies down. It never walks. |
+| Unitree G1 (29 or 23 joints), Unitree R1 | Plays the maker's own wave gesture, standing in place. It never walks. |
+| iRobot Create 2 | Shows HI, plays a short tune and wiggles about 15 degrees left and right on the spot. |
 
-Every move is slow and smooth: the arm never moves a joint faster than 45 degrees a second, and it
-never jumps. At the end it glides back near where it started, and the arm's own slow fold to rest
-does the last part.
+Every move is small and slow. The SO arms never move a joint faster than 45 degrees a second, the
+AL5D 25, the UR, Franka and Kinova arms about 18 at most. The UR, Franka and Kinova arms start from
+wherever they are, move one wrist joint only, and end exactly where they started.
+
+A camera is optional. With one, the app counts the camera frames it sees while it waves.
+
+## Before you run it
+
+- Keep the robot's own emergency stop, or its remote, within reach.
+- Arms: leave at least 10 cm of free space around the tool, and more around a long tool. The
+  SO-101, SO-100 and AL5D need room to rise in front of them.
+- Universal Robots: power the arm on and release its brakes on the teach pendant first, and on an
+  e-Series arm switch the pendant to Remote Control.
+- Unitree Go2: give it about a metre of clear floor to stand up in.
+- Unitree G1 and R1: start the robot's walking control with the maker's remote first, and hold the
+  remote during the run.
 
 ## Run it from Robot App Store
 
-Find Wave hello in Discover, install it, choose your arm, and click Run. Make sure the arm has room
-to rise in front of it.
+Find Wave hello in Discover, install it, choose your robot, and click Run.
 
 ## Run it from a terminal
 
@@ -25,12 +46,24 @@ monorobot robot bind hf_so101_follower --kwarg port=<port>
 monorobot start wave-hello
 ```
 
-Replace `<port>` with your arm's USB port.
+Replace `<port>` with your arm's USB port. For another robot, name it in a run settings file, such
+as `ur10e.yaml`:
+
+```yaml
+run:
+  robot_type: universal_robots_ur10e
+robots:
+  universal_robots_ur10e:
+    kwargs: {host: <address>}
+```
+
+Then run `monorobot start wave-hello --binding ur10e.yaml`.
 
 ## Stop it
 
-In Robot App Store, press Space or Esc. In a terminal, press Ctrl+C: the arm folds back to rest.
-Press Ctrl+C a second time to stop the arm where it is.
+In Robot App Store, press Space or Esc: the robot stops where it is. In a terminal, press Ctrl+C:
+the UR, Franka and Kinova arms go back to where they started, the AL5D goes home, and the SO arms
+fold back to rest. Press Ctrl+C a second time to stop the robot where it is.
 
 ## License
 
