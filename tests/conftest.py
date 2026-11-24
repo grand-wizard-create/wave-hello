@@ -27,7 +27,6 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import numpy as np
 import pytest
 
 APP_DIR = Path(__file__).resolve().parents[1]
@@ -87,36 +86,6 @@ def _sandbox_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # --------------------------------------------------------------------------- doubles
-
-
-class FakeCamera:
-    """A camera in its own process: ``latest_frame()`` gives ``(frame, seq)``, a new frame per read.
-
-    It connects and disconnects like a device, so a real robot can carry it (``attach_device``).
-    """
-
-    def __init__(self, scene: Callable[[int], np.ndarray] | None = None, *, fail_after: int | None = None) -> None:
-        self.scene = scene or (lambda n: np.full((48, 64, 3), 40, dtype=np.uint8))
-        self.reads = 0
-        self.fail_after = fail_after
-        self.connected = False
-
-    def connect(self) -> bool:
-        self.connected = True
-        return True
-
-    def disconnect(self) -> None:
-        self.connected = False
-
-    def is_connected(self) -> bool:
-        return self.connected
-
-    def latest_frame(self) -> tuple[np.ndarray | None, int]:
-        if self.fail_after is not None and self.reads >= self.fail_after:
-            raise RuntimeError("camera unplugged")
-        frame = self.scene(self.reads)
-        self.reads += 1
-        return frame, self.reads
 
 
 class FakeArm:
@@ -180,17 +149,6 @@ class FakeArm:
 
     def labels(self) -> list[str]:
         return [label for *_, label in self.targets]
-
-
-class WithDevices:
-    """A robot with these devices attached, for a robot that has none (the simulated follower)."""
-
-    def __init__(self, robot: Any, devices: dict[str, Any]) -> None:
-        self._robot = robot
-        self.devices = devices
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._robot, name)
 
 
 # --------------------------------------------------------------------------- running the app
@@ -575,26 +533,43 @@ class FakeAL5D:
         return True
 
 
-class Recorder:
-    """A robot that records every call by name, answering from ``answers`` (default True)."""
+class SpecRobot:
+    """A double of the real adapter class of ``robot_type`` (``create_autospec``): a method the adapter doesn't
+    have, or a call its signature doesn't take, fails the test. Every call is recorded in ``calls`` as
+    ``(name, args, kwargs)``. Methods answer True unless ``answers`` says otherwise (a value, or a callable
+    called with the call's arguments); ``raises`` makes one raise."""
 
-    def __init__(self, answers: dict[str, Any] | None = None, raises: dict[str, BaseException] | None = None) -> None:
-        self.calls: list[tuple[str, tuple, dict]] = []
-        self.answers = dict(answers or {})
-        self.raises = dict(raises or {})
-        self.devices: dict[str, Any] = {}
+    def __init__(self, robot_type: str, answers: dict[str, Any] | None = None,
+                 raises: dict[str, BaseException] | None = None) -> None:
+        import inspect
+        from unittest.mock import create_autospec
+
+        from monorobot.hal.registry import get_adapter_class
+
+        cls = get_adapter_class(robot_type)
+        mock = create_autospec(cls, instance=True)
+        for name, member in inspect.getmembers(cls):
+            if not name.startswith("_") and inspect.isfunction(member):
+                getattr(mock, name).return_value = True
+        for name, answer in (answers or {}).items():
+            method = getattr(mock, name)          # AttributeError for a method the adapter doesn't have
+            if callable(answer):
+                method.side_effect = answer
+            else:
+                method.return_value = answer
+        for name, exc in (raises or {}).items():
+            getattr(mock, name).side_effect = exc
+        self._mock = mock
+        self.robot_type = robot_type
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
+        return getattr(self._mock, name)
 
-        def call(*args: Any, **kwargs: Any) -> Any:
-            self.calls.append((name, args, kwargs))
-            if name in self.raises:
-                raise self.raises[name]
-            return self.answers.get(name, True)
-
-        return call
+    @property
+    def calls(self) -> list[tuple[str, tuple, dict]]:
+        return [(name, tuple(args), dict(kwargs)) for name, args, kwargs in self._mock.mock_calls if "." not in name]
 
     def names(self) -> list[str]:
         return [name for name, *_ in self.calls]

@@ -21,8 +21,7 @@ Each kind of robot waves the way its driver allows, small and slow:
 
 The arms that take one blocking move at a time (UR, Franka, Kinova) and the robots whose calls
 block (Pepper, Go2, G1, R1) get each call on a thread of its own, so ``loop()`` never blocks and a
-Stop lands on any tick. A camera is optional: when there is one, the app counts the frames it sees
-while it waves.
+Stop lands on any tick. The app opens no camera or microphone.
 """
 
 from __future__ import annotations
@@ -91,7 +90,6 @@ PERIOD_S = 2.2
 WAVES = 3
 GRIPPER_OPEN = 0.6           # 0 closed, 1 open
 GLIDE_DEG_PER_S = 45.0
-CAMERA_EVERY_TICKS = 10
 
 # Every SO-101 target stays 10 degrees inside the follower's URDF limits, and the base turns at most
 # 60 degrees either way. The SO-100's envelope is made the same way from the limits its driver reports.
@@ -423,21 +421,7 @@ GO2_LIE_S = 3.0
 
 PEPPER_WORDS = "Hello! Nice to meet you."
 SHUTDOWN_JOIN_S = 30.0
-
-
-def newest_frame(camera: Any, last_seq: int | None) -> tuple[Any, int | None]:
-    """``(frame, seq)`` for the camera's newest frame not seen yet, else ``(None, last_seq)``.
-
-    A camera in its own process (the default) shares its frames, numbered; one in the app's process
-    is read with ``get_frame()``.
-    """
-    latest = getattr(camera, "latest_frame", None)
-    if callable(latest):
-        frame, seq = latest()
-        if frame is None or seq == last_seq:
-            return None, last_seq
-        return frame, seq
-    return camera.get_frame(), None
+FRANKA_NEAR_DEG = 1.0        # a Franka move that ends this close to its target counts as there
 
 
 def first_line(exc: BaseException) -> str:
@@ -451,14 +435,12 @@ class WaveHello(App):
         self.kind = kind_of(robot_type)
         if self.kind is None:
             raise RuntimeError(f"Wave hello doesn't know this robot ({robot_type}).")
-        self.camera = (getattr(self.robot, "devices", None) or {}).get("camera")
-        self.frames_seen = 0
-        self._seq: int | None = None
         self._done = False
         self.wave: Wave | None = None
         self.steps: Steps | None = None
         self.mover = Mover()
         self.start_deg: list[float] | None = None
+        self.stood = False
         if self.kind in ("so101", "so100"):
             self._setup_stream(robot_type)
         else:
@@ -490,10 +472,10 @@ class WaveHello(App):
             return [Step("wave", call=self._pepper_hello, say="Saying hello.")]
         if self.kind == "go2":
             return [
-                Step("stand", call=robot.stand, needed=True, wait_s=GO2_STAND_S, say="Standing up."),
+                Step("stand", call=self._stand, needed=True, wait_s=GO2_STAND_S, say="Standing up."),
                 Step("wave", call=lambda: robot.trick("hello"), needed=True, say="Waving hello."),
                 Step("wave", call=lambda: robot.wait_for_action(timeout=GO2_TRICK_WAIT_S)),
-                Step("back", call=robot.sit, wait_s=GO2_LIE_S, say="Lying down."),
+                Step("back", call=self._sit, wait_s=GO2_LIE_S, say="Lying down."),
             ]
         if self.kind == "humanoid":
             return [Step("wave", call=lambda: robot.gesture("wave"), say="Waving hello.")]
@@ -529,9 +511,37 @@ class WaveHello(App):
                           say="Done, going back."))
         return steps
 
+    def _stand(self) -> Any:
+        answer = self.robot.stand()
+        self.stood = self.stood or answer is not False
+        return answer
+
+    def _sit(self) -> Any:
+        answer = self.robot.sit()
+        if answer is not False:
+            self.stood = False
+        return answer
+
     def _move(self, pose_deg: list[float], speed: float) -> Callable[[], Any]:
         target = [math.radians(v) for v in pose_deg]
-        return lambda: self.robot.move_joints(target, speed=speed)
+
+        def move() -> Any:
+            answer = self.robot.move_joints(target, speed=speed)
+            if answer is False and self.kind == "franka":
+                return self._near_enough(pose_deg)
+            return answer
+
+        return move
+
+    def _near_enough(self, pose_deg: list[float]) -> bool:
+        """A Franka arm is compliant: its driver answers False when a move ends more than 0.01 rad from its
+        target. Within ``FRANKA_NEAR_DEG`` of it the wave goes on, and says so."""
+        now = [math.degrees(v) for v in self.robot.get_joint_positions()]
+        off = max(abs(a - b) for a, b in zip(now, pose_deg))
+        if off <= FRANKA_NEAR_DEG:
+            log.info("The arm stopped %.2f degrees short of its target, as a compliant arm can; going on.", off)
+            return True
+        return False
 
     def _timed(self, pose_deg: list[float], duration_ms: int) -> Callable[[], Any]:
         target = [math.radians(v) for v in pose_deg]
@@ -568,9 +578,6 @@ class WaveHello(App):
                     log.warning("The robot didn't take the %s step, so Wave hello ends here.", self.steps.refused)
                 self._done = True
                 self.finish()
-                return
-        if self.phase == "wave" and self.camera is not None and self.tick % CAMERA_EVERY_TICKS == 0:
-            self._look()
 
     def _stream(self) -> None:
         assert self.wave is not None
@@ -596,7 +603,10 @@ class WaveHello(App):
         kind = getattr(self, "kind", None)
         # Stopped part way (Ctrl+C), with no call that failed: put the robot back. After a Stop from the
         # window the driver refuses this, and the robot holds where it stopped.
-        early = steps is not None and not steps.done and steps.i >= 0 and mover is not None and mover.error is None
+        # A call that answered False (a stop, a UR protective stop, a Franka reflex) means the robot
+        # stopped itself or was stopped: nothing more is sent to it.
+        early = (steps is not None and not steps.done and steps.i >= 0 and mover is not None
+                 and mover.error is None and mover.result is not False)
         if early and kind in ARM_WAVES and self.start_deg is not None:
             log.info("Stopped, going back.")
             self.robot.move_joints([math.radians(v) for v in self.start_deg], speed=ARM_WAVES[kind].speed)
@@ -605,18 +615,14 @@ class WaveHello(App):
             self.robot.move_to_home()
         elif early and kind == "create2":
             self.robot.stop_base()
-        if getattr(self, "frames_seen", 0):
-            log.info("Saw you in %d camera frames.", self.frames_seen)
-
-    def _look(self) -> None:
-        try:
-            frame, self._seq = newest_frame(self.camera, self._seq)
-        except Exception as exc:  # noqa: BLE001 - the camera is optional: wave without it
-            log.warning("The camera stopped answering, so the wave goes on without it (%s).", first_line(exc))
-            self.camera = None
-            return
-        if frame is not None:
-            self.frames_seen += 1
+        if kind == "go2" and getattr(self, "stood", False) and not isinstance(getattr(mover, "error", None),
+                                                                             StoppedByUser):
+            # Ended early with the dog standing: it lies down now, gently, rather than when its driver closes.
+            log.info("Lying down.")
+            try:
+                self.robot.sit()
+            except StoppedByUser:
+                pass
 
 
 if __name__ == "__main__":

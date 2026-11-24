@@ -14,7 +14,7 @@ from conftest import (
     FakeAL5D,
     FakeArm,
     FakeJointArm,
-    Recorder,
+    SpecRobot,
     make_app,
     run_steps,
     run_ticks,
@@ -169,6 +169,72 @@ def test_a_stop_by_the_user_in_a_move_reaches_the_sdk(main):
     assert len(arm.moves) == 2               # no move back after a Stop: the arm holds
 
 
+def test_a_move_answering_false_in_the_last_tick_sends_nothing_more(main):
+    """A second Ctrl+C, a UR protective stop or a Franka reflex: the move in flight answers False, and the
+    app ends before loop() sees it. on_shutdown() sends no move back."""
+
+    class StopsOnSecond(FakeJointArm):
+        def move_joints(self, joints, speed=0.5):
+            if len(self.moves) == 1:
+                self.moves.append(([math.degrees(v) for v in joints], speed))
+                return False
+            return super().move_joints(joints, speed)
+
+    arm = StopsOnSecond("universal_robots_ur10e", UR_START)
+    app = make_app(main, arm, "universal_robots_ur10e")
+    app.setup()
+    for _ in range(2):
+        app.loop()
+        app.tick += 1
+        app.mover.join(5.0)
+    assert app.mover.result is False and len(arm.moves) == 2
+    app.on_shutdown()
+    assert len(arm.moves) == 2
+
+
+def test_a_franka_move_a_hair_short_goes_on(main, caplog):
+    caplog.set_level(logging.INFO, logger="wave-hello")
+
+    class Compliant(FakeJointArm):
+        def move_joints(self, joints, speed=0.5):
+            super().move_joints(joints, speed)
+            self.joints_deg = [v - 0.3 for v in self.joints_deg]
+            return False
+
+    arm = Compliant("franka_panda", PANDA_START)
+    app = run_steps(make_app(main, arm, "franka_panda"))
+    assert len(arm.moves) == 5 and app.phase == "done"
+    assert any("short of its target" in line for line in lines(caplog))
+
+
+def test_a_franka_move_far_short_ends_the_wave(main):
+    class Blocked(FakeJointArm):
+        def move_joints(self, joints, speed=0.5):
+            self.moves.append(([math.degrees(v) for v in joints], speed))
+            return False
+
+    arm = Blocked("franka_panda", PANDA_START)
+    app = run_steps(make_app(main, arm, "franka_panda"))
+    assert len(arm.moves) == 1
+    app.on_shutdown()
+    assert len(arm.moves) == 1
+
+
+def test_the_fakes_match_the_real_adapters():
+    """The hand-written arm doubles take what the real drivers take."""
+    import inspect
+
+    from monorobot.hal.registry import get_adapter_class
+
+    for slug in ("universal_robots_ur10e", "kinova_gen3_7dof", "franka_panda"):
+        real = inspect.signature(get_adapter_class(slug).move_joints).parameters
+        assert {"joints", "speed"} <= set(real)
+        assert hasattr(get_adapter_class(slug), "get_joint_positions")
+    al5d = get_adapter_class("lynxmotion_al5d")
+    assert "duration_ms" in inspect.signature(al5d.move_joints).parameters
+    assert hasattr(al5d, "move_to_home")
+
+
 def test_stopped_part_way_the_arm_goes_back_to_its_start(main, caplog):
     caplog.set_level(logging.INFO, logger="wave-hello")
     arm = FakeJointArm("franka_panda", PANDA_START)
@@ -280,7 +346,7 @@ def test_al5d_stopped_part_way_goes_home(main):
 
 def test_pepper_says_hello_with_its_gesture(main, caplog):
     caplog.set_level(logging.INFO, logger="wave-hello")
-    pepper = Recorder()
+    pepper = SpecRobot("softbank_pepper")
     app = make_app(main, pepper, "softbank_pepper")
     run_steps(app)
     assert len(app.finish_calls) == 1
@@ -291,14 +357,12 @@ def test_pepper_says_hello_with_its_gesture(main, caplog):
 def test_pepper_without_animated_speech_just_says_hello(main, caplog):
     caplog.set_level(logging.INFO, logger="wave-hello")
 
-    class NoGesture(Recorder):
-        def say(self, text, **kwargs):
-            self.calls.append(("say", (text,), kwargs))
-            if kwargs.get("gesture"):
-                raise RuntimeError("Pepper has no ALAnimatedSpeech service, so this can't be done on this robot")
-            return True
+    def say(text, **kwargs):
+        if kwargs.get("gesture"):
+            raise RuntimeError("Pepper has no ALAnimatedSpeech service, so this can't be done on this robot")
+        return True
 
-    pepper = NoGesture()
+    pepper = SpecRobot("softbank_pepper", answers={"say": say})
     run_steps(make_app(main, pepper, "softbank_pepper"))
     assert pepper.calls[-1] == ("say", (main.PEPPER_WORDS,), {})
     assert any("didn't play" in line for line in lines(caplog))
@@ -307,7 +371,7 @@ def test_pepper_without_animated_speech_just_says_hello(main, caplog):
 def test_pepper_stopped_by_the_user_says_nothing_more(main):
     from monorobot.hal.rpc_protocol import StoppedByUser
 
-    pepper = Recorder(raises={"say": StoppedByUser("not run: stopped by the user")})
+    pepper = SpecRobot("softbank_pepper", raises={"say": StoppedByUser("not run: stopped by the user")})
     app = make_app(main, pepper, "softbank_pepper")
     with pytest.raises(StoppedByUser):
         run_steps(app)
@@ -316,7 +380,7 @@ def test_pepper_stopped_by_the_user_says_nothing_more(main):
 
 def test_go2_stands_waves_and_lies_down(main, caplog):
     caplog.set_level(logging.INFO, logger="wave-hello")
-    dog = Recorder()
+    dog = SpecRobot("unitree_go2")
     app = make_app(main, dog, "unitree_go2")
     run_steps(app)
     assert len(app.finish_calls) == 1
@@ -328,7 +392,7 @@ def test_go2_stands_waves_and_lies_down(main, caplog):
 
 
 def test_go2_that_does_not_stand_does_nothing_more(main):
-    dog = Recorder(answers={"stand": False})
+    dog = SpecRobot("unitree_go2", answers={"stand": False})
     app = make_app(main, dog, "unitree_go2")
     run_steps(app)
     assert dog.names() == ["stand"]
@@ -337,7 +401,7 @@ def test_go2_that_does_not_stand_does_nothing_more(main):
 
 @pytest.mark.parametrize("slug", ["unitree_g1_29dof", "unitree_g1_23dof", "unitree_r1"])
 def test_a_humanoid_plays_the_makers_wave(main, slug):
-    robot = Recorder()
+    robot = SpecRobot(slug)
     run_steps(make_app(main, robot, slug))
     assert robot.calls == [("gesture", ("wave",), {})]
     from monorobot.hal.registry import get_adapter_class
@@ -346,7 +410,7 @@ def test_a_humanoid_plays_the_makers_wave(main, slug):
 
 
 def test_create2_shows_hi_plays_and_wiggles_in_place(main):
-    base = Recorder()
+    base = SpecRobot("irobot_create2")
     app = make_app(main, base, "irobot_create2")
     run_steps(app)
     assert len(app.finish_calls) == 1
@@ -364,7 +428,7 @@ def test_create2_shows_hi_plays_and_wiggles_in_place(main):
 
 
 def test_create2_stopped_part_way_stops_its_wheels(main):
-    base = Recorder()
+    base = SpecRobot("irobot_create2")
     app = make_app(main, base, "irobot_create2")
     run_ticks(app, 60)
     assert "move_base" in base.names() and base.names()[-1] != "stop_base"
@@ -372,12 +436,54 @@ def test_create2_stopped_part_way_stops_its_wheels(main):
     assert base.names()[-1] == "stop_base"
 
 
-def test_the_other_robots_never_stream_or_open_a_camera_they_lack(main):
+def test_the_other_robots_never_stream(main):
     for slug in ("softbank_pepper", "unitree_go2", "unitree_g1_29dof", "irobot_create2"):
-        robot = Recorder()
-        app = run_steps(make_app(main, robot, slug))
+        robot = SpecRobot(slug)
+        run_steps(make_app(main, robot, slug))
         assert "send_teleop_action" not in robot.names()
-        assert app.frames_seen == 0
+
+
+def test_a_double_with_a_wrong_method_or_signature_fails():
+    """The doubles are the real adapter classes, autospecced: a typo or a wrong call fails a test."""
+    dog = SpecRobot("unitree_go2")
+    with pytest.raises(AttributeError):
+        dog.wave_paw()
+    with pytest.raises(TypeError):
+        dog.trick("hello", "extra")
+
+
+def test_go2_whose_trick_is_refused_lies_down_at_the_end(main):
+    dog = SpecRobot("unitree_go2", answers={"trick": False})
+    app = run_steps(make_app(main, dog, "unitree_go2"))
+    assert dog.names() == ["stand", "trick"]
+    app.on_shutdown()
+    assert dog.names() == ["stand", "trick", "sit"]
+
+
+def test_go2_stopped_part_way_lies_down(main):
+    dog = SpecRobot("unitree_go2")
+    app = make_app(main, dog, "unitree_go2")
+    run_ticks(app, 5, before_tick=lambda a: a.mover.join(5.0))
+    app.on_shutdown()
+    assert dog.names()[0] == "stand" and dog.names()[-1] == "sit" and dog.names().count("sit") == 1
+
+
+def test_go2_that_ended_normally_lies_down_once(main):
+    dog = SpecRobot("unitree_go2")
+    app = run_steps(make_app(main, dog, "unitree_go2"))
+    app.on_shutdown()
+    assert dog.names().count("sit") == 1
+
+
+def test_go2_stopped_by_the_user_is_left_to_its_driver(main):
+    from monorobot.hal.rpc_protocol import StoppedByUser
+
+    dog = SpecRobot("unitree_go2", raises={"trick": StoppedByUser("not run: stopped by the user")})
+    app = make_app(main, dog, "unitree_go2")
+    with pytest.raises(StoppedByUser):
+        run_steps(app)
+    app.on_shutdown()
+    assert "sit" not in dog.names()
 
 
 def test_so101_runs_as_before(main):

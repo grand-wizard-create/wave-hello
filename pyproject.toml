@@ -1,6 +1,6 @@
 [project]
 name = "wave-hello"
-version = "0.2.0"
+version = "0.3.0"
 description = "Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app for arms, Pepper, Go2, G1 and Create 2."
 requires-python = ">=3.12"
 dependencies = ["monorobot"]
@@ -10,7 +10,7 @@ author = "grand-wizard-create"
 description = "Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app for arms, Pepper, Go2, G1 and Create 2."
 license = "Apache-2.0"
 network = false
-whats_new = "Runs on many more robots: SO-100, AL5D, Universal Robots arms, Kinova Gen3, Franka Panda and FR3, Pepper, Unitree Go2, G1 and R1, and iRobot Create 2."
+whats_new = "Runs on many more robots: SO-100, AL5D, Universal Robots arms, Kinova Gen3, Franka Panda and FR3, Pepper, Unitree Go2, G1 and R1, and iRobot Create 2. It no longer opens a camera."
 robots = [
     "hf_so100_follower",
     "lynxmotion_al5d",

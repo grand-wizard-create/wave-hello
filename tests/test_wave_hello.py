@@ -1,4 +1,4 @@
-"""Wave hello: the motion rules on a fake arm, the simulated follower, the camera, and the built package."""
+"""Wave hello: the motion rules on a fake arm, the simulated follower, and the built package."""
 
 from __future__ import annotations
 
@@ -16,8 +16,6 @@ from conftest import (
     SIM_SPEEDUP,
     SINGLE_GOAL,
     FakeArm,
-    FakeCamera,
-    WithDevices,
     assert_motion_ok,
     built_manifest,
     envelope_deg,
@@ -30,9 +28,9 @@ from conftest import (
     wait_until_still,
 )
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 WHATS_NEW = ("Runs on many more robots: SO-100, AL5D, Universal Robots arms, Kinova Gen3, Franka Panda and FR3, "
-             "Pepper, Unitree Go2, G1 and R1, and iRobot Create 2.")
+             "Pepper, Unitree Go2, G1 and R1, and iRobot Create 2. It no longer opens a camera.")
 DESCRIPTION = ("Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app "
                "for arms, Pepper, Go2, G1 and Create 2.")
 ROBOTS = [
@@ -188,49 +186,12 @@ def test_logs_are_short_and_plain(main, caplog):
 # --------------------------------------------------------------------------- camera
 
 
-def test_runs_without_a_camera(main, caplog):
-    caplog.set_level(logging.INFO, logger="wave-hello")
-    arm = FakeArm(REST_DEG)
-    app = run_whole(main, arm)
-    app.on_shutdown()
-    assert app.frames_seen == 0
-    assert not any("camera" in r.getMessage() for r in caplog.records)
+def test_opens_no_camera(main):
+    import yaml
+    from conftest import APP_DIR
 
-
-def test_counts_camera_frames_while_waving(main, caplog):
-    caplog.set_level(logging.INFO, logger="wave-hello")
-    camera = FakeCamera()
-    arm = FakeArm(REST_DEG, devices={"camera": camera})
-    app = run_whole(main, arm)
-    app.on_shutdown()
-    expected = math.ceil(main.WAVES * main.PERIOD_S * RATE_HZ / main.CAMERA_EVERY_TICKS)
-    assert abs(app.frames_seen - expected) <= 1
-    assert camera.reads == app.frames_seen
-    assert f"Saw you in {app.frames_seen} camera frames." in [r.getMessage() for r in caplog.records]
-    assert_motion_ok(arm, RATE_HZ)
-
-
-def test_a_camera_that_stops_answering_is_left_out(main, caplog):
-    caplog.set_level(logging.INFO, logger="wave-hello")
-    arm = FakeArm(REST_DEG, devices={"camera": FakeCamera(fail_after=3)})
-    app = run_whole(main, arm)
-    assert app.frames_seen == 3
-    assert len(app.finish_calls) == 1
-    assert any("camera stopped answering" in r.getMessage() for r in caplog.records)
-
-
-def test_an_in_process_camera_is_read_with_get_frame(main):
-    class InProcessCamera:
-        def __init__(self):
-            self.calls = 0
-
-        def get_frame(self):
-            self.calls += 1
-            return [[0]]
-
-    camera = InProcessCamera()
-    app = run_whole(main, FakeArm(MID_DEG, devices={"camera": camera}))
-    assert camera.calls == app.frames_seen > 0
+    assert yaml.safe_load((APP_DIR / "robot.yaml").read_text())["devices"] == []
+    assert not hasattr(main, "newest_frame")
 
 
 # --------------------------------------------------------------------------- kinematics
@@ -297,29 +258,18 @@ def test_the_simulated_follower_reports_a_jump(tmp_path, caplog):
         arm.disconnect()
 
 
-def test_on_the_simulated_follower_with_a_camera(main, sim_follower):
-    camera = FakeCamera()
-    app = make_app(main, WithDevices(sim_follower, {"camera": camera}), robot_type="sim_so101_follower")
-    run_paced(app, MAX_TICKS)
-    assert app.frames_seen > 0
-
-
 def test_the_sdk_runs_it_to_the_end(main, tmp_path, monkeypatch, caplog):
     """The SDK's own run(), at the app's own rate: finish() ends the run with exit code 0, then the
     arm's on_exit folds it to rest and lets go. One wave, to keep it short."""
     caplog.set_level(logging.INFO, logger="wave-hello")
     monkeypatch.setattr(main, "WAVES", 1)
-    camera = FakeCamera()
-    app, code, state = run_under_sdk(main, tmp_path, devices={"camera": camera})
+    app, code, state = run_under_sdk(main, tmp_path)
     assert code == 0 and app.error is None
     assert app.phase == "done"
-    assert app.frames_seen == camera.reads > 0
-    assert not camera.connected
     assert state["joints_deg"] == pytest.approx(list(REST_DEG), abs=0.5)
     assert state["torque"] == "off"
     lines = [r.getMessage() for r in caplog.records if r.name == "wave-hello"]
-    assert lines == ["Rising to say hello.", "Waving.", "Done, going back.",
-                     f"Saw you in {app.frames_seen} camera frames."]
+    assert lines == ["Rising to say hello.", "Waving.", "Done, going back."]
 
 
 # --------------------------------------------------------------------------- the package
@@ -332,7 +282,7 @@ def test_built_manifest(tmp_path):
     assert manifest["version"] == VERSION
     assert manifest["author"] == {"handle": "grand-wizard-create"}
     assert manifest["compat"]["robots"] == ROBOTS
-    assert manifest["devices"] == {"required": [], "optional": ["camera"]}
+    assert manifest["devices"] == {"required": [], "optional": []}
     assert manifest["permissions"]["network"] is False
     assert manifest["permissions"]["filesystem_write"] == []
     assert manifest["license"] == "Apache-2.0"

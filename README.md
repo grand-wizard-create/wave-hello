@@ -21,13 +21,15 @@ Every move is small and slow. The SO arms never move a joint faster than 45 degr
 AL5D 25, the UR, Franka and Kinova arms about 18 at most. The UR, Franka and Kinova arms start from
 wherever they are, move one wrist joint only, and end exactly where they started.
 
-A camera is optional. With one, the app counts the camera frames it sees while it waves.
+The app opens no camera or microphone.
 
 ## Before you run it
 
 - Keep the robot's own emergency stop, or its remote, within reach.
 - Arms: leave at least 10 cm of free space around the tool, and more around a long tool. The
   SO-101, SO-100 and AL5D need room to rise in front of them.
+- Franka Panda and FR3: the arm is compliant, so a move can end a hair short of its target. Within
+  1 degree the wave goes on and the log says so; further than that, the wave ends there.
 - Universal Robots: power the arm on and release its brakes on the teach pendant first, and on an
   e-Series arm switch the pendant to Remote Control.
 - Unitree Go2: give it about a metre of clear floor to stand up in.
