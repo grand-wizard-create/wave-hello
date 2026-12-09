@@ -129,10 +129,10 @@ def test_a_joint_near_its_limit_waves_on_the_inside(main):
 
 def test_a_joint_outside_the_drivers_range_moves_nothing(main):
     start = list(KINOVA7_START)
-    start[2] = 179.5                         # joint 3 turns without end; the driver holds it to 178.9
+    start[1] = 140.0                         # joint 2 has ends, about 128 degrees either way
     arm = FakeJointArm("kinova_gen3_7dof", start)
     app = make_app(main, arm, "kinova_gen3_7dof")
-    with pytest.raises(RuntimeError, match="joint 3 is at 179.5 degrees"):
+    with pytest.raises(RuntimeError, match="joint 2 is at 140.0 degrees"):
         app.setup()
     app.on_shutdown()
     assert arm.moves == []
@@ -491,3 +491,12 @@ def test_so101_runs_as_before(main):
     app = make_app(main, arm)
     run_ticks(app, 5000)
     assert app.kind == "so101" and app.steps is None
+
+
+def test_a_joint_that_turns_without_end_takes_any_start(main):
+    start = list(KINOVA7_START)
+    start[2] = 179.5                         # joint 3 turns without end: any angle is inside its range
+    arm = FakeJointArm("kinova_gen3_7dof", start)
+    app = make_app(main, arm, "kinova_gen3_7dof")
+    run_steps(app)
+    assert arm.moves[-1][0][2] == pytest.approx(179.5)          # it ends where it began
