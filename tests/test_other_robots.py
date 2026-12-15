@@ -776,8 +776,33 @@ def test_reachy_woken_and_stopped_by_the_user_is_left_to_its_driver(main):
     assert "sleep" not in robot.names()
 
 
-def test_reachy_whose_wake_up_fails_is_not_put_to_sleep(main):
+def test_reachy_whose_wake_up_fails_goes_back_to_sleep(main):
+    """The driver turns the motors on before the wake-up move, so a wake-up that answers False still sleeps."""
     robot = reachy("disabled", answers={"wake_up": False})
     app = run_steps(make_app(main, robot, "pollen_reachy_mini"))
     app.on_shutdown()
-    assert robot.names() == ["get_motor_mode", "wake_up"]
+    assert robot.names() == ["get_motor_mode", "wake_up", "sleep"]
+
+
+def test_reachy_woken_with_a_step_answering_false_as_ctrl_c_lands_goes_back_to_sleep(main):
+    """Ctrl+C ends loop() before it sees the False: on_shutdown still puts the robot it woke back to sleep."""
+    robot = reachy("disabled", answers={"set_antennas": False})
+    app = make_app(main, robot, "pollen_reachy_mini")
+    app.setup()
+    for _ in range(2):                       # the wake-up, then the first antenna move, which answers False
+        app.loop()
+        app.tick += 1
+        app.mover.join(5.0)
+    assert app.mover.result is False and app.steps.refused is None
+    app.on_shutdown()
+    assert robot.names()[-1] == "sleep" and robot.names().count("sleep") == 1
+
+
+def test_reachy_woken_and_latched_by_a_stop_ignores_the_refused_sleep(main):
+    from monorobot.hal.rpc_protocol import StoppedByUser
+
+    robot = reachy("disabled", answers={"set_antennas": False},
+                   raises={"sleep": StoppedByUser("not run: stopped by the user")})
+    app = run_steps(make_app(main, robot, "pollen_reachy_mini"))
+    app.on_shutdown()                        # no error: the driver holds the robot
+    assert robot.names()[-1] == "sleep"

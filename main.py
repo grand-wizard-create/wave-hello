@@ -672,14 +672,14 @@ class WaveHello(App):
         self.head_plan = plan
 
     def _woken_and_left_awake(self, steps: Steps | None, mover: Mover | None) -> bool:
-        """The app woke Reachy Mini and a wave step was refused or raised, so its sleep step never ran. Not after
-        a Stop from the window (the driver holds the robot), nor when the wake-up itself failed."""
-        if not getattr(self, "woke", False) or steps is None or mover is None or steps.i < 1:
+        """The app woke Reachy Mini (or began to: the wake-up turns the motors on first) and its sleep step never
+        ran: a step was refused, raised, or answered False as Ctrl+C ended the app. Not after a Stop from the
+        window, which the driver holds."""
+        if not getattr(self, "woke", False) or steps is None or mover is None or steps.i < 0:
             return False
         if isinstance(mover.error, StoppedByUser):
             return False
-        failed = steps.refused is not None or mover.error is not None
-        return failed and steps.steps[min(steps.i, len(steps.steps) - 1)].phase != "back"
+        return steps.steps[min(steps.i, len(steps.steps) - 1)].phase != "back"
 
     def _head_back(self) -> None:
         """Stopped part way: back to sleep if the app woke it, else back to the pose it started in."""
@@ -807,7 +807,10 @@ class WaveHello(App):
             self._head_back()
         elif kind == "reachy" and self._woken_and_left_awake(steps, mover):
             log.info("Going back to sleep.")
-            self.robot.sleep()
+            try:
+                self.robot.sleep()
+            except StoppedByUser:
+                pass                     # a Stop from the window: the driver holds the robot where it is
         if kind == "go2" and getattr(self, "stood", False) and not isinstance(getattr(mover, "error", None),
                                                                              StoppedByUser):
             # Ended early with the dog standing: it lies down now, gently, rather than when its driver closes.
