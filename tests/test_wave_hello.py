@@ -28,16 +28,20 @@ from conftest import (
     wait_until_still,
 )
 
-VERSION = "0.3.0"
-WHATS_NEW = ("Runs on many more robots: SO-100, AL5D, Universal Robots arms, Kinova Gen3, Franka Panda and FR3, "
-             "Pepper, Unitree Go2, G1 and R1, and iRobot Create 2. It no longer opens a camera.")
+VERSION = "0.4.0"
+WHATS_NEW = ("Now also on the AgileX Piper (Piper, H, L and X), the UFACTORY xArm 5, 6 and 7, Lite 6 and 850, and the "
+             "Pollen Reachy Mini, which wiggles its antennas and tilts its head. These robots are in Preview: not yet "
+             "run on a real robot.")
 DESCRIPTION = ("Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app "
-               "for arms, Pepper, Go2, G1 and Create 2.")
+               "for arms, Reachy Mini, Pepper, Go2, G1 and Create 2.")
 ROBOTS = [
     "hf_so101_follower", "hf_so100_follower", "lynxmotion_al5d",
     "universal_robots_ur3e", "universal_robots_ur5e", "universal_robots_ur10e", "universal_robots_ur16e",
     "universal_robots_ur20", "universal_robots_ur30", "universal_robots_ur3", "universal_robots_ur5",
-    "universal_robots_ur10", "kinova_gen3_7dof", "kinova_gen3_6dof", "franka_panda", "franka_fr3",
+    "universal_robots_ur10", "kinova_gen3_7dof", "kinova_gen3_6dof",
+    "agilex_piper", "agilex_piper_h", "agilex_piper_l", "agilex_piper_x",
+    "ufactory_xarm5", "ufactory_xarm6", "ufactory_xarm7", "ufactory_lite6", "ufactory_850",
+    "pollen_reachy_mini", "franka_panda", "franka_fr3",
     "softbank_pepper", "unitree_go2", "unitree_g1_29dof", "unitree_g1_23dof", "unitree_r1", "irobot_create2",
 ]
 RATE_HZ = 50
@@ -168,10 +172,10 @@ def test_every_tick_sends_one_target(main):
 
 
 def test_refuses_a_robot_it_does_not_know(main):
-    app = make_app(main, FakeArm(), robot_type="agilex_piper")
+    app = make_app(main, FakeArm(), robot_type="agilex_nero")
     with pytest.raises(RuntimeError) as exc:
         app.setup()
-    assert str(exc.value) == "Wave hello doesn't know this robot (agilex_piper)."
+    assert str(exc.value) == "Wave hello doesn't know this robot (agilex_nero)."
 
 
 def test_logs_are_short_and_plain(main, caplog):
@@ -201,7 +205,11 @@ def test_opens_no_camera(main):
 def test_the_gripper_stays_10_cm_above_the_base(main, start):
     """Forward kinematics on the vendored URDF (ikpy): the gripper frame never comes within 10 cm of the base plane."""
     pytest.importorskip("ikpy")
-    from monorobot.hal.adapters.hf_so101.follower import _URDF_PATH, _URDF_TARGET_FRAME, ARM_MOTOR_NAMES
+    from monorobot.hal.adapters.hf_so101.follower import (
+        _URDF_PATH,
+        _URDF_TARGET_FRAME,
+        ARM_MOTOR_NAMES,
+    )
     from monorobot.hal.kinematics import URDFChainKinematics
 
     kin = URDFChainKinematics(_URDF_PATH, ARM_MOTOR_NAMES, target_frame=_URDF_TARGET_FRAME)

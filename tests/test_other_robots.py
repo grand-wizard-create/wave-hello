@@ -1,5 +1,6 @@
 """Wave hello beyond the SO-101: the SO-100, the AL5D, the arms that take blocking moves (UR, Franka, Kinova,
-on doubles and on the engine's simulated UR5e and FR3), Pepper, the Go2, the G1 and R1, and the Create 2."""
+Piper, xArm, on doubles and on the engine's simulated twins), Reachy Mini, Pepper, the Go2, the G1 and R1, and
+the Create 2."""
 
 from __future__ import annotations
 
@@ -25,6 +26,12 @@ UR_START = [10.0, -80.0, 70.0, -80.0, -90.0, 30.0]
 PANDA_START = [0.0, -45.0, 0.0, -135.0, 0.0, 90.0, 45.0]
 KINOVA7_START = [0.0, 15.0, 170.0, -130.0, 0.0, -50.0, 90.0]
 KINOVA6_START = [0.0, 15.0, -130.0, 0.0, -50.0, 90.0]
+PIPER_START = [0.0, 60.0, -60.0, 0.0, 30.0, 10.0]
+XARM5_START = [0.0, -20.0, -30.0, 40.0, 15.0]
+XARM6_START = [0.0, -20.0, -30.0, 0.0, 40.0, 15.0]
+XARM7_START = [0.0, -20.0, 0.0, 30.0, 0.0, 40.0, 15.0]
+LITE6_START = [0.0, 10.0, 40.0, 0.0, 30.0, 15.0]
+UF850_START = [0.0, 10.0, -40.0, 0.0, 30.0, 15.0]
 
 ARMS = {
     "universal_robots_ur10e": (UR_START, 5, 20.0, 0.1),
@@ -33,6 +40,15 @@ ARMS = {
     "franka_fr3": ([0.0, -45.0, 0.0, -135.0, 0.0, 90.0, 45.0], 6, 20.0, 0.6),
     "kinova_gen3_7dof": (KINOVA7_START, 5, 10.0, 0.6),
     "kinova_gen3_6dof": (KINOVA6_START, 4, 10.0, 0.6),
+    "agilex_piper": (PIPER_START, 5, 20.0, 0.1),
+    "agilex_piper_h": (PIPER_START, 5, 20.0, 0.1),
+    "agilex_piper_l": (PIPER_START, 5, 20.0, 0.1),
+    "agilex_piper_x": (PIPER_START, 5, 20.0, 0.1),
+    "ufactory_xarm5": (XARM5_START, 4, 20.0, 0.08),
+    "ufactory_xarm6": (XARM6_START, 5, 20.0, 0.08),
+    "ufactory_xarm7": (XARM7_START, 6, 20.0, 0.08),
+    "ufactory_lite6": (LITE6_START, 5, 20.0, 0.08),
+    "ufactory_850": (UF850_START, 5, 20.0, 0.08),
 }
 
 
@@ -51,6 +67,9 @@ def test_every_listed_robot_has_a_kind(main):
     assert main.kind_of("sim_franka_fr3") == "franka"
     assert main.kind_of("sim_so101_follower") == "so101"
     assert main.kind_of("unitree_go2w") is None      # no tricks on the Go2-W
+    assert main.kind_of("sim_agilex_piper") == "piper"
+    assert main.kind_of("sim_ufactory_lite6") == "xarm6"
+    assert main.kind_of("agilex_nero") is None        # not this app's robot yet
 
 
 # --------------------------------------------------------------------------- SO-100
@@ -226,7 +245,8 @@ def test_the_fakes_match_the_real_adapters():
 
     from monorobot.hal.registry import get_adapter_class
 
-    for slug in ("universal_robots_ur10e", "kinova_gen3_7dof", "franka_panda"):
+    for slug in ("universal_robots_ur10e", "kinova_gen3_7dof", "franka_panda", "agilex_piper", "ufactory_xarm5",
+                 "ufactory_xarm6", "ufactory_xarm7", "ufactory_lite6", "ufactory_850"):
         real = inspect.signature(get_adapter_class(slug).move_joints).parameters
         assert {"joints", "speed"} <= set(real)
         assert hasattr(get_adapter_class(slug), "get_joint_positions")
@@ -273,7 +293,8 @@ def test_loop_never_waits_for_a_move(main):
 # --------------------------------------------------------------------------- simulated twins
 
 
-@pytest.mark.parametrize("slug", ["sim_universal_robots_ur5e", "sim_franka_fr3"])
+@pytest.mark.parametrize("slug", ["sim_universal_robots_ur5e", "sim_franka_fr3", "sim_agilex_piper",
+                                  "sim_ufactory_xarm6", "sim_ufactory_xarm7", "sim_ufactory_lite6"])
 def test_on_a_simulated_twin(main, slug, tmp_path):
     from monorobot.hal.registry import load_adapter
 
@@ -500,3 +521,166 @@ def test_a_joint_that_turns_without_end_takes_any_start(main):
     app = make_app(main, arm, "kinova_gen3_7dof")
     run_steps(app)
     assert arm.moves[-1][0][2] == pytest.approx(179.5)          # it ends where it began
+
+
+# --------------------------------------------------------------------------- Piper and xArm speeds
+
+
+def test_piper_and_xarm_wave_no_faster_than_18_degrees_a_second(main):
+    """The speed each driver turns ``speed`` into, at its fastest: the Piper's percent of a top joint speed of at
+    most 3 rad/s, the xArm's fraction of the SDK's 4 rad/s."""
+    from monorobot.hal.adapters.agilex_piper import adapter as piper
+    from monorobot.hal.adapters.ufactory_xarm import adapter as xarm
+
+    top = math.degrees(piper.FALLBACK_JOINT_SPEED_RAD_S) * main.ARM_WAVES["piper"].speed
+    assert top <= 18.0
+    for kind in ("xarm5", "xarm6", "xarm7"):
+        assert math.degrees(xarm.SDK_TOP_JOINT_SPEED_RAD_S) * main.ARM_WAVES[kind].speed <= 18.5
+    # Each speed is one the driver takes as it is, not one it caps.
+    assert main.ARM_WAVES["piper"].speed <= 0.5 and main.ARM_WAVES["xarm6"].speed <= 0.25
+
+
+def test_piper_waves_inside_the_limits_the_arm_reports(main):
+    """A Piper whose joint 6 reports 40 degrees each way: the wave stays 5 inside that, not inside the declared 120."""
+
+    class Narrow(FakeJointArm):
+        def get_joint_limits(self):
+            limits = [[lo, hi] for lo, hi in zip(self.CAPABILITIES["joint_limits_lo"],
+                                                 self.CAPABILITIES["joint_limits_hi"])]
+            limits[5] = [math.radians(-40.0), math.radians(40.0)]
+            return limits
+
+    start = list(PIPER_START)
+    start[5] = 30.0
+    arm = Narrow("agilex_piper", start)
+    run_steps(make_app(main, arm, "agilex_piper"))
+    wave = [t[5] for t, _ in arm.moves[:-1]]
+    assert max(wave) == pytest.approx(40.0 - main.LIMIT_MARGIN_DEG)
+    assert min(wave) == pytest.approx(40.0 - main.LIMIT_MARGIN_DEG - 2 * 20.0)
+    assert arm.moves[-1][0] == pytest.approx(start)
+
+
+# --------------------------------------------------------------------------- Reachy Mini
+
+HEAD_START = {"roll": 0.0, "pitch": math.radians(-5.0), "yaw": math.radians(10.0), "body_yaw": 0.0,
+              "right_antenna": math.radians(-10.0), "left_antenna": math.radians(10.0)}
+
+
+def reachy(mode: str = "enabled", pose: dict | None = None, **kwargs) -> SpecRobot:
+    answers = {"get_motor_mode": mode, "get_head_pose": dict(pose or HEAD_START), **kwargs.pop("answers", {})}
+    return SpecRobot("pollen_reachy_mini", answers=answers, **kwargs)
+
+
+def moves_of(robot: SpecRobot) -> list[tuple[str, tuple, dict]]:
+    return [c for c in robot.calls if c[0] in ("set_antennas", "move_head")]
+
+
+def test_reachy_wiggles_tilts_and_ends_where_it_started(main, caplog):
+    caplog.set_level(logging.INFO, logger="wave-hello")
+    robot = reachy()
+    app = run_steps(make_app(main, robot, "pollen_reachy_mini"))
+    assert len(app.finish_calls) == 1 and app.phase == "done"
+    names = robot.names()
+    assert names[:2] == ["get_motor_mode", "get_head_pose"]
+    assert "wake_up" not in names and "sleep" not in names
+    assert not {"turn_body", "look_at"} & set(names), "only the antennas and the head's tilt move"
+    antennas = [args for name, args, _ in moves_of(robot) if name == "set_antennas"]
+    heads = [args for name, args, _ in moves_of(robot) if name == "move_head"]
+    assert len(antennas) == 2 * main.HEAD_WIGGLES + 1 and len(heads) == 2 * main.HEAD_SWINGS + 1
+    assert antennas[-1] == pytest.approx((HEAD_START["right_antenna"], HEAD_START["left_antenna"]))
+    assert heads[-1] == pytest.approx((HEAD_START["roll"], HEAD_START["pitch"], HEAD_START["yaw"]))
+    for roll, pitch, yaw in heads:
+        assert (pitch, yaw) == pytest.approx((HEAD_START["pitch"], HEAD_START["yaw"]))
+        assert abs(math.degrees(roll)) <= 40.0 - main.HEAD_MARGIN_DEG + 1e-9
+    assert lines(caplog) == ["Waving.", "Done, going back."]
+
+
+def test_reachy_moves_stay_gentle(main):
+    """Minimum-jerk moves peak at 1.875 times their average speed."""
+    robot = reachy()
+    run_steps(make_app(main, robot, "pollen_reachy_mini"))
+    prev_head = HEAD_START["roll"]
+    prev_ant = (HEAD_START["right_antenna"], HEAD_START["left_antenna"])
+    for name, args, kwargs in moves_of(robot):
+        seconds = kwargs["duration"]
+        assert 0.1 <= seconds <= 10.0
+        if name == "move_head":
+            gap = abs(args[0] - prev_head)
+            prev_head = args[0]
+            assert math.degrees(gap) / seconds * 1.875 <= 50.0
+        else:
+            gap = max(abs(a - b) for a, b in zip(args, prev_ant))
+            prev_ant = args
+            assert math.degrees(gap) / seconds * 1.875 <= 115.0
+
+
+def test_reachy_asleep_wakes_up_first_and_goes_back_to_sleep(main, caplog):
+    caplog.set_level(logging.INFO, logger="wave-hello")
+    robot = reachy("disabled")
+    app = run_steps(make_app(main, robot, "pollen_reachy_mini"))
+    names = robot.names()
+    assert names[1] == "wake_up" and names[2] == "get_head_pose" and names[-1] == "sleep"
+    assert names.count("sleep") == 1
+    app.on_shutdown()
+    assert robot.names().count("sleep") == 1
+    assert lines(caplog) == ["Waking up.", "Waving.", "Going back to sleep."]
+
+
+def test_reachy_in_gravity_compensation_moves_nothing(main):
+    robot = reachy("gravity_compensation")
+    app = make_app(main, robot, "pollen_reachy_mini")
+    with pytest.raises(RuntimeError, match="gravity_compensation mode"):
+        app.setup()
+    app.on_shutdown()
+    assert robot.names() == ["get_motor_mode"]
+
+
+def test_reachy_head_tilted_near_its_limit_waves_on_the_inside(main):
+    pose = dict(HEAD_START, roll=math.radians(30.0))
+    robot = reachy(pose=pose)
+    run_steps(make_app(main, robot, "pollen_reachy_mini"))
+    rolls = [math.degrees(args[0]) for name, args, _ in moves_of(robot) if name == "move_head"]
+    assert max(rolls[:-1]) == pytest.approx(40.0 - main.HEAD_MARGIN_DEG)
+    assert rolls[-1] == pytest.approx(30.0)
+
+
+def test_reachy_stopped_part_way_goes_back(main, caplog):
+    caplog.set_level(logging.INFO, logger="wave-hello")
+    robot = reachy()
+    app = make_app(main, robot, "pollen_reachy_mini")
+    run_ticks(app, 4, before_tick=lambda a: a.mover.join(5.0))
+    assert 0 < len(moves_of(robot)) < 2 * main.HEAD_WIGGLES + 1
+    app.on_shutdown()
+    *_, antennas, head = moves_of(robot)
+    assert antennas[1] == pytest.approx((HEAD_START["right_antenna"], HEAD_START["left_antenna"]))
+    assert head[1] == pytest.approx((HEAD_START["roll"], HEAD_START["pitch"], HEAD_START["yaw"]))
+    assert "Stopped, going back." in lines(caplog)
+
+
+def test_reachy_woken_and_stopped_part_way_goes_back_to_sleep(main):
+    robot = reachy("disabled")
+    app = make_app(main, robot, "pollen_reachy_mini")
+    run_ticks(app, 4, before_tick=lambda a: a.mover.join(5.0))
+    assert "sleep" not in robot.names()
+    app.on_shutdown()
+    assert robot.names()[-1] == "sleep"
+
+
+def test_reachy_move_refused_ends_the_hello_with_nothing_more(main):
+    robot = reachy(answers={"set_antennas": False})
+    app = run_steps(make_app(main, robot, "pollen_reachy_mini"))
+    assert len(moves_of(robot)) == 1 and len(app.finish_calls) == 1
+    app.on_shutdown()
+    assert len(moves_of(robot)) == 1
+
+
+def test_reachy_stopped_by_the_user_is_left_where_it_is(main):
+    from monorobot.hal.rpc_protocol import StoppedByUser
+
+    robot = reachy(raises={"move_head": StoppedByUser("not run: stopped by the user")})
+    app = make_app(main, robot, "pollen_reachy_mini")
+    with pytest.raises(StoppedByUser):
+        run_steps(app)
+    count = len(moves_of(robot))
+    app.on_shutdown()
+    assert len(moves_of(robot)) == count

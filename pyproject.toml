@@ -1,16 +1,16 @@
 [project]
 name = "wave-hello"
-version = "0.3.0"
-description = "Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app for arms, Pepper, Go2, G1 and Create 2."
+version = "0.4.0"
+description = "Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app for arms, Reachy Mini, Pepper, Go2, G1 and Create 2."
 requires-python = ">=3.12"
 dependencies = ["monorobot"]
 
 [tool.monorobot]
 author = "grand-wizard-create"
-description = "Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app for arms, Pepper, Go2, G1 and Create 2."
+description = "Your robot says hello in its own way, small and slow, then goes back to rest. A gentle first app for arms, Reachy Mini, Pepper, Go2, G1 and Create 2."
 license = "Apache-2.0"
 network = false
-whats_new = "Runs on many more robots: SO-100, AL5D, Universal Robots arms, Kinova Gen3, Franka Panda and FR3, Pepper, Unitree Go2, G1 and R1, and iRobot Create 2. It no longer opens a camera."
+whats_new = "Now also on the AgileX Piper (Piper, H, L and X), the UFACTORY xArm 5, 6 and 7, Lite 6 and 850, and the Pollen Reachy Mini, which wiggles its antennas and tilts its head. These robots are in Preview: not yet run on a real robot."
 robots = [
     "hf_so100_follower",
     "lynxmotion_al5d",
@@ -18,6 +18,9 @@ robots = [
     "universal_robots_ur20", "universal_robots_ur30", "universal_robots_ur3", "universal_robots_ur5",
     "universal_robots_ur10",
     "kinova_gen3_7dof", "kinova_gen3_6dof",
+    "agilex_piper", "agilex_piper_h", "agilex_piper_l", "agilex_piper_x",
+    "ufactory_xarm5", "ufactory_xarm6", "ufactory_xarm7", "ufactory_lite6", "ufactory_850",
+    "pollen_reachy_mini",
     "franka_panda", "franka_fr3",
     "softbank_pepper",
     "unitree_go2",
