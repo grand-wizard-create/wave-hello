@@ -14,7 +14,7 @@ Your robot says hello in its own way, small and slow, then goes back to rest. It
 | Kinova Gen3 (7 or 6 joints) | The wrist bends 10 degrees each way twice, then the arm goes back to the pose it started in. |
 | AgileX Piper, Piper H, Piper L, Piper X (Preview) | The same as the UR arms: joint 6 twists 20 degrees each way twice, then back. |
 | UFACTORY xArm 5, xArm 6, xArm 7, Lite 6, 850 (Preview) | The same as the UR arms: the last joint twists 20 degrees each way twice, then back. |
-| Pollen Reachy Mini (Preview) | Wiggles its antennas three times, tilts its head 15 degrees side to side twice, then goes back to the pose it started in. Asleep, it wakes up first and goes back to sleep at the end. |
+| Pollen Reachy Mini (Preview) | Wiggles its antennas three times, tilts its head 15 degrees side to side twice, then goes back to the tilt, turn and antenna angles it started with, its head centred. Asleep, it wakes up first and goes back to sleep at the end. |
 | SoftBank Pepper | Says "Hello! Nice to meet you." with its own hello gesture. |
 | Unitree Go2 | Stands up, waves a front paw (the maker's own Hello trick), then lies down. It never walks. |
 | Unitree G1 (29 or 23 joints), Unitree R1 | Plays the maker's own wave gesture, standing in place. It never walks. |
@@ -22,8 +22,9 @@ Your robot says hello in its own way, small and slow, then goes back to rest. It
 
 Every move is small and slow. The SO arms never move a joint faster than 45 degrees a second, the
 AL5D 25, the UR, Franka, Kinova, Piper and xArm arms about 18 at most. Those arms start from wherever
-they are, move one wrist joint only, and end exactly where they started. Reachy Mini's head tilts at
-most about 47 degrees a second.
+they are, move one wrist joint only, and end where they started (a joint resting up to a degree
+past its limit, as a Piper can at its home pose, ends on the limit). Reachy Mini's head tilts at
+most about 47 degrees a second, and its antennas swing at most about 113.
 
 Preview: the Piper, xArm and Reachy Mini drivers have not yet run on a real robot, so neither has this
 hello on them. Stay close and keep a hand on the stop the first time.
@@ -43,7 +44,8 @@ The app opens no camera or microphone.
   zero, unless you set `home_joints`), as it does after any app. Leave room for that move too.
 - UFACTORY xArm and Lite 6, 850: enable the arm and clear any error in UFACTORY Studio first.
 - Reachy Mini: start the robot's daemon (the maker's desktop app, for a Lite) and leave its motors on
-  or asleep, not in gravity compensation.
+  or asleep, not in gravity compensation. Every head move the driver makes centres the head, so a
+  head that was shifted or lowered ends centred.
 - Unitree Go2: give it about a metre of clear floor to stand up in.
 - Unitree G1 and R1: start the robot's walking control with the maker's remote first, and hold the
   remote during the run.
@@ -77,7 +79,7 @@ Then run `monorobot start wave-hello --binding ur10e.yaml`.
 
 In Robot App Store, press Space or Esc: the robot stops where it is. In a terminal, press Ctrl+C:
 the UR, Franka, Kinova, Piper and xArm arms go back to where they started, the AL5D goes home,
-Reachy Mini goes back to its start pose (or back to sleep, if the app woke it), and the SO arms fold
+Reachy Mini goes back to the angles it started with (or back to sleep, if the app woke it), and the SO arms fold
 back to rest. Press Ctrl+C a second time to stop the robot where it is.
 
 ## License

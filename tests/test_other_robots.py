@@ -611,7 +611,7 @@ def test_reachy_moves_stay_gentle(main):
         else:
             gap = max(abs(a - b) for a, b in zip(args, prev_ant))
             prev_ant = args
-            assert math.degrees(gap) / seconds * 1.875 <= 115.0
+            assert math.degrees(gap) / seconds * 1.875 <= 113.0
 
 
 def test_reachy_asleep_wakes_up_first_and_goes_back_to_sleep(main, caplog):
@@ -684,3 +684,100 @@ def test_reachy_stopped_by_the_user_is_left_where_it_is(main):
     count = len(moves_of(robot))
     app.on_shutdown()
     assert len(moves_of(robot)) == count
+
+
+# --------------------------------------------------------------------------- review fixes
+
+
+def test_piper_resting_a_hair_past_a_limit_at_home_still_waves(main):
+    """The Piper's home pose sits on joint 2's and joint 3's limits; a reading a hair past them is held there."""
+    start = [0.0, -0.3, 0.4, 0.0, 0.0, 0.0]
+    arm = FakeJointArm("agilex_piper", start)
+    app = run_steps(make_app(main, arm, "agilex_piper"))
+    assert app.phase == "done" and len(arm.moves) == 2 * main.ARM_SWINGS + 1
+    limits = main.limits_deg(arm, "agilex_piper")
+    for pose, _ in arm.moves:
+        assert all(lo <= v <= hi for v, (lo, hi) in zip(pose, limits))
+    assert arm.moves[-1][0] == pytest.approx([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    assert app.start_deg == pytest.approx([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+
+
+def test_piper_on_the_simulated_twin_from_home(main, tmp_path):
+    from monorobot.hal.registry import load_adapter
+
+    arm = load_adapter("sim_agilex_piper", isolate=False, robot_id="sim-piper-home", state_dir=tmp_path / "sim",
+                       time_scale=20.0)
+    assert arm.connect()
+    try:
+        assert arm.move_joints([0.0] * 6, speed=0.5)
+        run_steps(make_app(main, arm, "sim_agilex_piper"))
+        assert [math.degrees(v) for v in arm.get_joint_positions()] == pytest.approx([0.0] * 6, abs=1.0)
+    finally:
+        arm.disconnect()
+
+
+def test_an_arm_further_past_a_limit_still_refuses(main):
+    arm = FakeJointArm("agilex_piper", [0.0, -2.0, -10.0, 0.0, 0.0, 0.0])
+    app = make_app(main, arm, "agilex_piper")
+    with pytest.raises(RuntimeError, match="joint 2 is at -2.0 degrees"):
+        app.setup()
+    assert arm.moves == []
+
+
+def test_reachy_moves_take_time_by_distance(main):
+    """A head that starts tilted near its limit: the first tilt is longer, so it is no faster."""
+    pose = dict(HEAD_START, roll=math.radians(-38.0))
+    robot = reachy(pose=pose)
+    run_steps(make_app(main, robot, "pollen_reachy_mini"))
+    prev = -38.0
+    for name, args, kwargs in moves_of(robot):
+        if name == "move_head":
+            gap = abs(math.degrees(args[0]) - prev)
+            prev = math.degrees(args[0])
+            assert gap / kwargs["duration"] * main.MIN_JERK_PEAK <= 47.0 + 1e-6
+
+
+@pytest.mark.parametrize("key", ["pitch", "roll", "yaw"])
+def test_reachy_head_outside_its_limits_moves_nothing(main, key):
+    pose = dict(HEAD_START, **{key: math.radians(70.0)})
+    robot = reachy(pose=pose)
+    app = make_app(main, robot, "pollen_reachy_mini")
+    with pytest.raises(RuntimeError, match=f"head {key} is 70.0 degrees"):
+        run_steps(app)
+    app.on_shutdown()
+    assert moves_of(robot) == []
+
+
+def test_reachy_woken_then_refused_goes_back_to_sleep(main):
+    robot = reachy("disabled", answers={"move_head": False})
+    app = run_steps(make_app(main, robot, "pollen_reachy_mini"))
+    assert "sleep" not in robot.names()
+    app.on_shutdown()
+    assert robot.names()[-1] == "sleep" and robot.names().count("sleep") == 1
+
+
+def test_reachy_woken_then_failing_goes_back_to_sleep(main):
+    robot = reachy("disabled", pose=dict(HEAD_START, pitch=math.radians(-60.0)))
+    app = make_app(main, robot, "pollen_reachy_mini")
+    with pytest.raises(RuntimeError, match="head pitch"):
+        run_steps(app)
+    app.on_shutdown()
+    assert moves_of(robot) == [] and robot.names()[-1] == "sleep"
+
+
+def test_reachy_woken_and_stopped_by_the_user_is_left_to_its_driver(main):
+    from monorobot.hal.rpc_protocol import StoppedByUser
+
+    robot = reachy("disabled", raises={"set_antennas": StoppedByUser("not run: stopped by the user")})
+    app = make_app(main, robot, "pollen_reachy_mini")
+    with pytest.raises(StoppedByUser):
+        run_steps(app)
+    app.on_shutdown()
+    assert "sleep" not in robot.names()
+
+
+def test_reachy_whose_wake_up_fails_is_not_put_to_sleep(main):
+    robot = reachy("disabled", answers={"wake_up": False})
+    app = run_steps(make_app(main, robot, "pollen_reachy_mini"))
+    app.on_shutdown()
+    assert robot.names() == ["get_motor_mode", "wake_up"]

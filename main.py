@@ -17,7 +17,7 @@ Each kind of robot waves the way its driver allows, small and slow:
 - AgileX Piper (Piper, H, L, X) and UFACTORY xArm 5, 6, 7, Lite 6 and 850: the same as the UR arms, the
   last joint twisting 20 degrees each way twice, then back to the start pose.
 - Pollen Reachy Mini: wiggles its antennas three times, tilts its head side to side twice, then goes back
-  to the pose it started in. Asleep, it wakes up first and goes back to sleep at the end.
+  to the tilt, turn and antenna angles it started with, the head centred (every head move centres it). Asleep, it wakes up first and goes back to sleep at the end.
 - Pepper: says hello with its own hello gesture, through NAOqi's animated speech.
 - Unitree Go2: stands up, waves a front paw (the maker's own Hello trick), then lies down.
 - Unitree G1 and R1: the maker's own wave gesture, standing in place.
@@ -390,23 +390,27 @@ ARM_WAVES: dict[str, ArmWave] = {
 }
 ARM_SWINGS = 2               # out and back twice: +A, -A, +A, -A, then the start pose
 LIMIT_MARGIN_DEG = 5.0       # the wave stays this far inside the joint's limits
+START_SLACK_DEG = 1.0        # a joint this close past a limit at the start is held at the limit
 
 
 def arm_wave_targets(start_deg: Sequence[float], wave: ArmWave, limits: Envelope) -> list[list[float]]:
-    """The joint targets of the wave, in degrees, ending on ``start_deg`` itself.
+    """The joint targets of the wave, in degrees, ending on the start pose.
 
     Only ``wave.joint`` moves. Its centre is where it starts, moved inward just enough that both
-    swings stay ``LIMIT_MARGIN_DEG`` inside its limits.
+    swings stay ``LIMIT_MARGIN_DEG`` inside its limits. Every move sends every joint, and a driver
+    refuses a target past a limit, so a joint up to ``START_SLACK_DEG`` past one (an arm resting on a
+    bound, such as a Piper at its home pose, reads a hair either side of it) is held at that limit in
+    every target, the last one too. Further past, the app does not start.
     """
     start = [float(v) for v in start_deg]
     if len(limits) < len(start) or len(limits) <= wave.joint:
         raise RuntimeError("Wave hello can't read this arm's joint limits.")
     for i, (v, (lo, hi)) in enumerate(zip(start, limits)):
-        # Every move sends every joint, so one outside the driver's range would be refused.
-        if not lo - 1e-6 <= v <= hi + 1e-6:
+        if not lo - START_SLACK_DEG <= v <= hi + START_SLACK_DEG:
             raise RuntimeError(f"Wave hello can't start: joint {i + 1} is at {v:.1f} degrees, outside the "
                                f"{lo:.1f} to {hi:.1f} its driver allows. Move it inside with the arm's own "
                                "tools first.")
+        start[i] = min(max(v, lo), hi)
     lo, hi = limits[wave.joint]
     a = wave.amplitude_deg
     if hi - lo < 2 * (a + LIMIT_MARGIN_DEG):
@@ -439,11 +443,12 @@ def arm_limits_deg(robot: Any, robot_type: str, kind: str) -> Envelope:
 # times the average. The antennas swing 30 degrees each way of where they are, one way while the other
 # goes the other; the head tilts (rolls) 15 degrees each way, keeping its pitch and yaw.
 HEAD_ANTENNA_DEG = 30.0
-HEAD_ANTENNA_S = 1.0         # 60 degrees in 1 s for each swing; the first and last, 30 degrees, in half that
+HEAD_ANTENNA_DEG_S = 60.0    # average speed of an antenna swing: 60 degrees in 1 s, peaking near 113
 HEAD_WIGGLES = 3
 HEAD_ROLL_DEG = 15.0
-HEAD_TILT_S = 1.2            # 30 degrees in 1.2 s: at most about 47 degrees a second at the peak
-HEAD_FIRST_S = 0.8           # the first tilt and the last move back, 15 degrees each
+HEAD_TILT_DEG_S = 25.0       # average speed of a head tilt: 30 degrees in 1.2 s, peaking near 47
+HEAD_MIN_S = 0.5             # no head or antenna move shorter than this
+MIN_JERK_PEAK = 1.875        # a minimum-jerk move peaks at this times its average speed
 HEAD_SWINGS = 2
 HEAD_MARGIN_DEG = 5.0
 
@@ -473,6 +478,11 @@ def roll_targets(start_deg: float, limit_deg: tuple[float, float]) -> list[float
     return [centre + side * a for side in [1.0, -1.0] * HEAD_SWINGS] + [start_deg]
 
 
+def move_seconds(gap_deg: float, avg_deg_s: float) -> float:
+    """How long a timed move of ``gap_deg`` takes at ``avg_deg_s`` on average, at least ``HEAD_MIN_S``."""
+    return max(HEAD_MIN_S, abs(gap_deg) / avg_deg_s)
+
+
 def head_limits_deg(robot: Any, robot_type: str) -> dict[str, tuple[float, float]]:
     """The head's limits (``CAPABILITIES["head"]``), in degrees. A proxy carries none: its adapter class does."""
     caps = getattr(robot, "CAPABILITIES", None)
@@ -482,7 +492,7 @@ def head_limits_deg(robot: Any, robot_type: str) -> dict[str, tuple[float, float
         caps = get_adapter_class(robot_type).CAPABILITIES
     head = caps["head"]
     return {key: (math.degrees(float(head[key][0])), math.degrees(float(head[key][1])))
-            for key in ("roll", "antenna")}
+            for key in ("roll", "pitch", "yaw", "antenna")}
 
 
 # The AL5D: one timed move at a time (the arm has no position feedback). Degrees: base, shoulder,
@@ -544,8 +554,9 @@ class WaveHello(App):
         robot = self.robot
         if self.kind in ARM_WAVES:
             wave = ARM_WAVES[self.kind]
-            self.start_deg = [math.degrees(v) for v in robot.get_joint_positions()]
-            targets = arm_wave_targets(self.start_deg, wave, arm_limits_deg(robot, robot_type, self.kind))
+            read = [math.degrees(v) for v in robot.get_joint_positions()]
+            targets = arm_wave_targets(read, wave, arm_limits_deg(robot, robot_type, self.kind))
+            self.start_deg = list(targets[-1])      # where it starts, held inside the limits
             steps = []
             for i, pose in enumerate(targets):
                 last = i == len(targets) - 1
@@ -635,19 +646,40 @@ class WaveHello(App):
         """Read where the head is, then the moves: antennas, head tilts, each ending back where it started."""
         robot = self.robot
         pose = {k: float(v) for k, v in robot.get_head_pose().items()}
-        self.head_start = pose
         limits = self.head_limits
+        for key in ("roll", "pitch", "yaw"):
+            lo, hi = limits[key]
+            value = math.degrees(pose[key])
+            # Every head move sends all three, and the driver refuses one past its limits: check before any move.
+            if not lo <= value <= hi:
+                raise RuntimeError(f"Wave hello can't start: Reachy Mini's head {key} is {value:.1f} degrees, outside "
+                                   f"the {lo:.0f} to {hi:.0f} its driver allows. Wake it up or straighten its head "
+                                   "in the maker's app first.")
+        self.head_start = pose
         right, left = math.degrees(pose["right_antenna"]), math.degrees(pose["left_antenna"])
         plan: list[Callable[[], Any]] = []
-        for j, (r, l) in enumerate(antenna_targets(right, left, limits["antenna"])):
-            seconds = HEAD_ANTENNA_S / 2 if j in (0, 2 * HEAD_WIGGLES) else HEAD_ANTENNA_S
-            plan.append(lambda r=r, l=l, s=seconds: robot.set_antennas(math.radians(r), math.radians(l), duration=s))
-        rolls = roll_targets(math.degrees(pose["roll"]), limits["roll"])
-        for j, roll in enumerate(rolls):
-            seconds = HEAD_FIRST_S if j in (0, len(rolls) - 1) else HEAD_TILT_S
-            plan.append(lambda roll=roll, s=seconds: robot.move_head(math.radians(roll), pose["pitch"], pose["yaw"],
-                                                                    duration=s))
+        prev = (right, left)
+        for r, l in antenna_targets(right, left, limits["antenna"]):
+            s = move_seconds(max(abs(r - prev[0]), abs(l - prev[1])), HEAD_ANTENNA_DEG_S)
+            plan.append(lambda r=r, l=l, s=s: robot.set_antennas(math.radians(r), math.radians(l), duration=s))
+            prev = (r, l)
+        before = math.degrees(pose["roll"])
+        for roll in roll_targets(before, limits["roll"]):
+            s = move_seconds(roll - before, HEAD_TILT_DEG_S)
+            plan.append(lambda roll=roll, s=s: robot.move_head(math.radians(roll), pose["pitch"], pose["yaw"],
+                                                              duration=s))
+            before = roll
         self.head_plan = plan
+
+    def _woken_and_left_awake(self, steps: Steps | None, mover: Mover | None) -> bool:
+        """The app woke Reachy Mini and a wave step was refused or raised, so its sleep step never ran. Not after
+        a Stop from the window (the driver holds the robot), nor when the wake-up itself failed."""
+        if not getattr(self, "woke", False) or steps is None or mover is None or steps.i < 1:
+            return False
+        if isinstance(mover.error, StoppedByUser):
+            return False
+        failed = steps.refused is not None or mover.error is not None
+        return failed and steps.steps[min(steps.i, len(steps.steps) - 1)].phase != "back"
 
     def _head_back(self) -> None:
         """Stopped part way: back to sleep if the app woke it, else back to the pose it started in."""
@@ -661,8 +693,11 @@ class WaveHello(App):
         if start is None:
             return
         log.info("Stopped, going back.")
-        if self.robot.set_antennas(start["right_antenna"], start["left_antenna"], duration=HEAD_FIRST_S) is not False:
-            self.robot.move_head(start["roll"], start["pitch"], start["yaw"], duration=HEAD_FIRST_S)
+        # From wherever the stop left it: slow enough for the widest gap the hello can leave.
+        antenna_s = move_seconds(2 * HEAD_ANTENNA_DEG, HEAD_ANTENNA_DEG_S)
+        head_s = move_seconds(2 * HEAD_ROLL_DEG + 2 * (HEAD_ROLL_DEG + HEAD_MARGIN_DEG), HEAD_TILT_DEG_S)
+        if self.robot.set_antennas(start["right_antenna"], start["left_antenna"], duration=antenna_s) is not False:
+            self.robot.move_head(start["roll"], start["pitch"], start["yaw"], duration=head_s)
 
     def _stand(self) -> Any:
         answer = self.robot.stand()
@@ -770,6 +805,9 @@ class WaveHello(App):
             self.robot.stop_base()
         elif early and kind == "reachy":
             self._head_back()
+        elif kind == "reachy" and self._woken_and_left_awake(steps, mover):
+            log.info("Going back to sleep.")
+            self.robot.sleep()
         if kind == "go2" and getattr(self, "stood", False) and not isinstance(getattr(mover, "error", None),
                                                                              StoppedByUser):
             # Ended early with the dog standing: it lies down now, gently, rather than when its driver closes.
